@@ -1,0 +1,4 @@
+[install]
+# Supply-chain cooldown: skip versions published less than 2 days ago (seconds).
+minimumReleaseAge = 172800
+# Lifecycle scripts of dependencies stay blocked unless listed in trustedDependencies.

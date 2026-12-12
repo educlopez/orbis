@@ -1,0 +1,29 @@
+{
+  "name": "@educlopez/orbis",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Terminal command center for coding agents: Linear issues to Rex sessions, worktrees and PRs",
+  "bin": {
+    "orbis": "src/cli.ts"
+  },
+  "scripts": {
+    "dev": "bun src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test test/unit",
+    "test:e2e": "ORBIS_AGENT_CMD=cat bun test/e2e-launch.ts /tmp/orbis-e2e",
+    "build": "bun build src/cli.ts --compile --outfile dist/orbis"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentui/core": "0.9.17",
+    "@opentui/react": "0.9.17",
+    "react": "19.2",
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "typescript": "^7.0.2"
+  }
+}
