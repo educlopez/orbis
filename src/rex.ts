@@ -9,7 +9,6 @@ export async function listSessions(): Promise<Session[]> {
   return out.sessions ?? [];
 }
 
-/** Session with this label, created when missing. Returns its ID. */
 /**
  * Session for a project. Prefers the ID orbis saw last time (agents may rename
  * the session), then a session with the label; creates one when neither exists.
@@ -47,11 +46,14 @@ export async function openIssueTab(opts: {
   cwd: string;
   agentCmd: string[];
   focus: boolean;
+  /** Environment for the agent, e.g. CLAUDE_CONFIG_DIR. Paths only: Rex saves it with the tab. */
+  env?: Record<string, string>;
 }): Promise<IssueTab> {
+  const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
   const win = JSON.parse(
     await must([
       "rex", "window", "new", "-s", opts.sessionId, opts.label,
-      "--cwd", opts.cwd, "--interactive", `--focus=${opts.focus}`, "--json",
+      "--cwd", opts.cwd, "--interactive", `--focus=${opts.focus}`, ...envArgs, "--json",
       "--", ...opts.agentCmd,
     ]),
   ) as { window_id: string; block_ids: string[] };

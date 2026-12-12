@@ -5,8 +5,16 @@ A command center for coding agents, driven by your Linear issues. Pick an issue 
 1. creates a git worktree and branch for it,
 2. opens a Rex tab named after the issue, inside a session named after the project, with your agent on the left and a shell on the right,
 3. starts the agent with the issue as its first prompt and moves the issue to In Progress,
-4. shows the pull request in a zoomed split pane when it opens,
-5. removes the worktree, the branch and the tab once the PR merges.
+4. shows the pull request in a zoomed split pane when it opens, with its checks, review and whether it has before/after media,
+5. once the PR merges, optionally sends the agent a wrap-up instruction, then removes the worktree, the branch and the tab.
+
+Around that loop:
+
+- **Inbox** (`8`): unread Linear notifications from every workspace, and drafts. Paste a Slack thread, a Granola meeting, a Loom or Drive video, or notes: an agent reads it with its own connectors and proposes issues; you create or drop each one.
+- **Lost tabs**: when a tab disappears (closed, or Rex restarted), the session says so and `enter` reopens it with the agent's own resume command in the same worktree. `H` hands the work to another agent with the branch's state and the path to the old conversation.
+- **One login per workspace**: each workspace can start its agent with its own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, so personal and client work use different accounts.
+- **Goal mode** (`G`), **local tasks** with no Linear issue (`L`), and a **dev server** per issue on a free port (`D`).
+- **Jobs** (`9`): worktrees and empty folders no session owns, and your scheduled jobs (Codex automations and launchd), read only.
 
 ## Requirements
 
@@ -39,9 +47,13 @@ Add more workspaces any time in **7 Settings** with `a`. Each one has its own ag
 
 | Key | Action |
 | --- | --- |
-| `1`–`7` | Issues, Backlog, Sessions, Today, Log, Stats, Settings |
-| `enter` | Launch the issue · in Sessions, jump to its tab |
+| `1`–`9` | Issues, Backlog, Sessions, Today, Log, Stats, Settings, Inbox, Jobs |
+| `enter` | Launch the issue · in Sessions, jump to its tab, or reopen it when the tab is lost |
 | `b` | Launch in the background |
+| `G` | Launch with a goal: the agent writes a verifiable done condition and works until it holds |
+| `L` | Local task: worktree, tab and agent for work with no Linear issue (branch `task/<slug>`) |
+| `H` | In Sessions: hand the work to another agent |
+| `D` | In Sessions: start the dev server in the issue's shell pane on a free port and open it |
 | `x` | Mark several issues, then `enter` or `b` |
 | `space` | Show or hide an issue's sub-issues |
 | `F` | Only sub-issues |
@@ -55,13 +67,33 @@ Add more workspaces any time in **7 Settings** with `a`. Each one has its own ag
 | `r` | Refresh |
 | `?` | All keys |
 
-In Stats: `t` switches between today, 3 days and 30 days; `g` groups by issue or project. Tokens and agent time come from Claude Code and Codex transcripts.
+In Stats: `t` switches between today, 3 days and 30 days; `g` groups by issue or project. Tokens and agent time come from Claude Code, Codex and Grok transcripts.
 
-In Settings: `a` add workspace, `R` log in again, `x` remove, `g` agent, `f` repo folders, `p` PR instruction, `N` notifications on or off, `e` open the config file.
+In Inbox: `a` paste a source, `enter` open the update or create the draft in Linear, `m` mark an update read, `d` drop a draft, `L` launch the issue an update is about.
+
+In Jobs: `d` removes a worktree left behind, only when it has nothing uncommitted or unpushed (the `wt-rm` rules), or an empty folder.
+
+In Settings: `a` add workspace, `R` log in again, `x` remove, `g` agent, `f` repo folders, `p` PR instruction, `l` agent login (env), `b` text added before every launch prompt, `m` instruction sent when a PR merges, `N` notifications on or off, `e` open the config file.
+
+## Per-workspace settings
+
+```toml
+[accounts.personal]
+agent = "claude"
+pr = "Open the pull request with the haz-pr skill."
+roots = ["~/Developer/Personal"]
+# Paths only: Rex saves the env with the tab. Log in once with this dir: CLAUDE_CONFIG_DIR=~/.claude-personal claude
+env = { CLAUDE_CONFIG_DIR = "~/.claude-personal" }
+preamble = "Read the project notes before you start."
+on_merge = "The PR merged. Write a short summary of what changed and what you learned, then stop."
+goal = "Write the tests that prove this issue is done, then make them pass."
+```
+
+`on_merge`: orbis sends it when the PR merges, waits until the agent goes idle (at most 30 minutes), then cleans up.
 
 ## Notifications
 
-orbis sends a macOS notification when an agent is waiting for you, when a PR opens, and when work merges and is cleaned up. Switch them off in Settings with `N`.
+orbis sends a macOS notification when an agent is waiting for you, when a PR opens or its checks fail, when a tab is lost, when work merges and is cleaned up, and for new Linear notifications. Switch them off in Settings with `N`.
 
 ## Where things live
 
@@ -88,7 +120,9 @@ orbis sync                 # check PRs and clean up merged work once
 ```sh
 bun run typecheck
 bun run test          # unit tests
-bun run test:e2e      # launch, pause, split and cleanup against real git and Rex, with a fake agent
+bun run test:e2e      # against real git and Rex with a fake agent and a fake gh: launch, pause, split,
+                      # cleanup, account env, lost tab and resume, handoff, local task, wrap-up on merge,
+                      # PR checks, dev server and worktrees left behind
 ```
 
 `ORBIS_TEST_LOGIN=1` runs the setup wizard with a fake Linear login, and `ORBIS_NO_NOTIFY=1` turns notifications off.

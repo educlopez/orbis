@@ -10,7 +10,7 @@ export const STATE_DIR = join(
 const STATE_FILE = join(STATE_DIR, "state.json");
 const EVENTS_FILE = join(STATE_DIR, "events.jsonl");
 
-export type LaunchPhase = "working" | "pr" | "merged" | "closed" | "cleaned" | "blocked";
+export type LaunchPhase = "working" | "pr" | "wrapping" | "merged" | "closed" | "cleaned" | "blocked";
 
 export type Launch = {
   key: string; // account:ISSUE-ID
@@ -36,6 +36,18 @@ export type Launch = {
   paused?: boolean;
   /** Why cleanup could not run, shown to the user. */
   note?: string;
+  /** Environment the agent was started with (from the account's env). */
+  env?: Record<string, string>;
+  /** The agent's tab no longer exists in Rex (closed, or the server restarted). */
+  lost?: boolean;
+  /** Launched with a goal: a done condition the agent must prove. */
+  goal?: boolean;
+  /** No Linear issue behind it: a quick local task. */
+  local?: boolean;
+  /** Dev server port started from orbis in the shell pane. */
+  devPort?: number;
+  /** When the on-merge instruction was sent to the agent. */
+  wrapStartedAt?: string;
   startedAt: string;
   updatedAt: string;
 };
@@ -46,7 +58,17 @@ export type State = {
   sessions?: Record<string, string>;
 };
 
-export type EventKind = "launch" | "pr_opened" | "merged" | "closed" | "cleaned" | "cleanup_blocked" | "issue_created";
+export type EventKind =
+  | "launch"
+  | "pr_opened"
+  | "merged"
+  | "closed"
+  | "cleaned"
+  | "cleanup_blocked"
+  | "issue_created"
+  | "resumed"
+  | "handoff"
+  | "wrap_up";
 export type OrbisEvent = { at: string; kind: EventKind; key: string; detail?: string };
 
 export const keyOf = (account: string, issueId: string) => `${account}:${issueId}`;

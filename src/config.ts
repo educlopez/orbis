@@ -19,7 +19,22 @@ export type AccountConfig = {
   roots: string[];
   /** Linear project name (or team name) to local repo path. */
   repos: Record<string, string>;
+  /**
+   * Environment for the agent, e.g. CLAUDE_CONFIG_DIR or CODEX_HOME to run this
+   * workspace's issues with another login of the same agent.
+   */
+  env?: Record<string, string>;
+  /** Added to the start of every launch prompt, e.g. "read the project notes first". */
+  preamble?: string;
+  /** Sent to the agent when its PR merges, before orbis cleans up (e.g. a session wrap-up). */
+  on_merge?: string;
+  /** Goal-mode instruction for launches with G: how to set a verifiable done condition. */
+  goal?: string;
 };
+
+export const DEFAULT_GOAL =
+  "Before writing code, write down a verifiable definition of done for this issue: the tests, checks or commands that must pass, " +
+  "including that nothing that works today breaks. Keep working until every one of them passes, and show the output.";
 
 export type Config = {
   /** macOS notifications when an agent needs you, a PR opens or work merges (default on). */
@@ -81,7 +96,9 @@ export async function saveConfig(cfg: Config): Promise<void> {
   const header =
     "# orbis config. Each account is a Linear workspace; add or remove them in orbis (7 Settings).\n" +
     "# repos maps a Linear project (or team) name to a local repo; orbis fills it in when you pick one.\n\n";
-  await Bun.write(CONFIG_PATH, header + stringify(cfg as unknown as Record<string, unknown>) + "\n");
+  // TOML has no null: drop unset fields (e.g. an empty on_merge) before writing.
+  const clean = JSON.parse(JSON.stringify(cfg)) as Record<string, unknown>;
+  await Bun.write(CONFIG_PATH, header + stringify(clean) + "\n");
 }
 
 /** Repo for an issue: its project first, then its team. Undefined when not mapped yet. */
