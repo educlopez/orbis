@@ -9,6 +9,8 @@ export async function run(
 ): Promise<RunResult> {
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
+    // Explicit, so PATH or HOME changed at runtime (tests) reach the child.
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     stdin: "ignore",
@@ -30,6 +32,9 @@ export async function must(cmd: string[], opts: { cwd?: string; timeoutMs?: numb
   return r.stdout;
 }
 
+/** Home folder; HOME wins so tests can point it at a scratch folder. */
+export const home = () => process.env.HOME || homedir();
+
 export function expandHome(p: string): string {
-  return p === "~" ? homedir() : p.startsWith("~/") ? homedir() + p.slice(1) : p;
+  return p === "~" ? home() : p.startsWith("~/") ? home() + p.slice(1) : p;
 }

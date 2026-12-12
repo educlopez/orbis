@@ -1,6 +1,6 @@
-import { existsSync, openSync, readSync, closeSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { agentHome, readHead } from "./agents.ts";
 import type { Launch } from "./state.ts";
 
 export type Usage = { tokens: number; activeMs: number };
@@ -21,8 +21,8 @@ function activeTime(stamps: number[]): number {
 }
 
 /** Claude Code keeps one folder per working directory, named after its path. */
-function claudeFiles(worktree: string): string[] {
-  const dir = join(homedir(), ".claude", "projects", worktree.replace(/[^A-Za-z0-9]/g, "-"));
+function claudeFiles(worktree: string, env: Record<string, string>): string[] {
+  const dir = join(agentHome("claude", env), "projects", worktree.replace(/[^A-Za-z0-9]/g, "-"));
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((f) => f.endsWith(".jsonl")).map((f) => join(dir, f));
 }
@@ -51,20 +51,9 @@ async function claudeUsage(file: string): Promise<Usage> {
   return { tokens, activeMs: activeTime(stamps) };
 }
 
-function headOf(file: string, bytes = 4000): string {
-  const fd = openSync(file, "r");
-  try {
-    const buf = Buffer.alloc(bytes);
-    const n = readSync(fd, buf, 0, bytes, 0);
-    return buf.subarray(0, n).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** Codex sessions live in ~/.codex/sessions/YYYY/MM/DD; the first line names the cwd. */
-function codexFiles(worktree: string, since: string): string[] {
-  const root = join(homedir(), ".codex", "sessions");
+function codexFiles(worktree: string, since: string, env: Record<string, string>): string[] {
+  const root = join(agentHome("codex", env), "sessions");
   if (!existsSync(root)) return [];
   const out: string[] = [];
   const start = new Date(since);
@@ -75,7 +64,7 @@ function codexFiles(worktree: string, since: string): string[] {
     for (const f of readdirSync(dir)) {
       if (!f.endsWith(".jsonl")) continue;
       const full = join(dir, f);
-      if (headOf(full).includes(`"cwd":${JSON.stringify(worktree)}`)) out.push(full);
+      if (readHead(full).includes(`"cwd":${JSON.stringify(worktree)}`)) out.push(full);
     }
   }
   return out;
@@ -98,6 +87,42 @@ async function codexUsage(file: string): Promise<Usage> {
   return { tokens, activeMs: activeTime(stamps) };
 }
 
+/** Grok keeps ~/.grok/sessions/<url-encoded cwd>/<session>/updates.jsonl. */
+function grokFiles(worktree: string): string[] {
+  const root = join(agentHome("grok"), "sessions");
+  if (!existsSync(root)) return [];
+  const out: string[] = [];
+  for (const enc of readdirSync(root)) {
+    let cwd = enc;
+    try {
+      cwd = decodeURIComponent(enc);
+    } catch {}
+    if (cwd !== worktree) continue;
+    for (const id of readdirSync(join(root, enc))) {
+      const f = join(root, enc, id, "updates.jsonl");
+      if (existsSync(f)) out.push(f);
+    }
+  }
+  return out;
+}
+
+/** Each finished turn reports its usage; the turns add up to the session. */
+async function grokUsage(file: string): Promise<Usage> {
+  let tokens = 0;
+  const stamps: number[] = [];
+  for (const line of (await Bun.file(file).text()).split("\n")) {
+    if (!line) continue;
+    const ts = line.match(/^\{"timestamp":(\d+)/)?.[1];
+    if (ts) stamps.push(Number(ts) * 1000);
+    if (!line.includes('"turn_completed"')) continue;
+    try {
+      const total = JSON.parse(line).params?.update?.usage?.totalTokens;
+      if (typeof total === "number") tokens += total;
+    } catch {}
+  }
+  return { tokens, activeMs: activeTime(stamps) };
+}
+
 async function fileUsage(file: string, read: (f: string) => Promise<Usage>): Promise<Usage> {
   const mtime = statSync(file).mtimeMs;
   const hit = cache.get(file);
@@ -109,12 +134,14 @@ async function fileUsage(file: string, read: (f: string) => Promise<Usage>): Pro
 
 /**
  * Tokens and active agent time for one launch, read from the agent's own
- * transcripts. Supported: Claude Code and Codex. Others return null.
+ * transcripts. Supported: Claude Code, Codex and Grok. Others return null.
  */
 export async function launchUsage(l: Launch): Promise<Usage | null> {
+  const env = l.env ?? {};
   const files =
-    l.agent === "claude" ? claudeFiles(l.worktree).map((f) => [f, claudeUsage] as const)
-    : l.agent === "codex" ? codexFiles(l.worktree, l.startedAt).map((f) => [f, codexUsage] as const)
+    l.agent === "claude" ? claudeFiles(l.worktree, env).map((f) => [f, claudeUsage] as const)
+    : l.agent === "codex" ? codexFiles(l.worktree, l.startedAt, env).map((f) => [f, codexUsage] as const)
+    : l.agent === "grok" ? grokFiles(l.worktree).map((f) => [f, grokUsage] as const)
     : null;
   if (!files) return null;
   const total: Usage = { tokens: 0, activeMs: 0 };

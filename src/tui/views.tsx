@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { AGENTS } from "../agents.ts";
 import { PR_PRESETS, type Config } from "../config.ts";
+import type { Batch } from "../inbox.ts";
+import { openDrafts } from "../inbox.ts";
+import type { Job, Orphan } from "../jobs.ts";
 import type { Issue } from "../linear/issues.ts";
+import type { Update } from "../linear/updates.ts";
 import { keyOf, type Launch, type OrbisEvent } from "../state.ts";
 import { fmtDuration, fmtTokens, type Usage } from "../usage.ts";
 import type { IssueRow } from "./App.tsx";
@@ -17,11 +21,20 @@ export type AgentStates = Record<string, string | null>;
 export function statusChip(launch: Launch | undefined, agent: string | null | undefined) {
   if (!launch || launch.phase === "cleaned") return { text: "", fg: C.dim };
   if (launch.phase === "blocked") return { text: "● cleanup blocked", fg: C.red };
+  if (launch.phase === "wrapping") return { text: "● wrapping up", fg: C.green };
   if (launch.phase === "merged") return { text: "● merged", fg: C.green };
   if (launch.phase === "closed") return { text: "● PR closed", fg: C.dim };
+  if (launch.lost) return { text: "● tab lost", fg: C.orange };
   if (launch.paused) return { text: "● paused", fg: C.orange };
   if (agent === "blocked") return { text: "● needs you", fg: C.red };
-  if (launch.phase === "pr") return { text: `● PR #${launch.pr?.number}`, fg: C.blue };
+  if (launch.phase === "pr") {
+    const n = `● PR #${launch.pr?.number}`;
+    if (launch.pr?.checks === "fail") return { text: `${n} failing`, fg: C.red };
+    if (launch.pr?.review === "CHANGES_REQUESTED") return { text: `${n} changes`, fg: C.orange };
+    if (launch.pr?.checks === "pending") return { text: `${n} checks`, fg: C.yellow };
+    if (launch.pr?.review === "APPROVED") return { text: `${n} approved`, fg: C.green };
+    return { text: n, fg: C.blue };
+  }
   if (agent === "done" || agent === "idle") return { text: "● idle", fg: C.green };
   return { text: "● working", fg: C.yellow };
 }
@@ -227,6 +240,30 @@ export function DetailPane(props: {
               <span fg={C.blue}>{`#${launch.pr.number} ${launch.pr.state.toLowerCase()} · ${launch.pr.url}`}</span>
             </Field>
           )}
+          {launch.pr?.state === "OPEN" && (
+            <Field label="Review">
+              <span fg={launch.pr.checks === "fail" ? C.red : launch.pr.checks === "pending" ? C.yellow : C.text}>
+                {`checks ${launch.pr.checks ?? "?"}`}
+              </span>
+              <span fg={C.text}>{` · ${REVIEW[launch.pr.review ?? ""] ?? "no review needed"}`}</span>
+              <span fg={launch.pr.media ? C.text : C.dim}>{` · ${launch.pr.media ? "has before/after media" : "no media in the PR body"}`}</span>
+            </Field>
+          )}
+          {launch.devPort && (
+            <Field label="Dev">
+              <span fg={C.text}>{`http://localhost:${launch.devPort}`}</span>
+            </Field>
+          )}
+          {(launch.goal || launch.env) && (
+            <Field label="Mode">
+              <span fg={C.text}>{[launch.goal ? "goal" : "", ...Object.entries(launch.env ?? {}).map(([k, v]) => `${k}=${v.replace(process.env.HOME ?? "", "~")}`)].filter(Boolean).join(" · ")}</span>
+            </Field>
+          )}
+          {launch.lost && (
+            <text fg={C.orange} wrapMode="word">
+              The tab is gone (closed, or Rex restarted). enter reopens it with the same conversation; H hands it to another agent.
+            </text>
+          )}
           {launch.note && (
             <text fg={C.red} wrapMode="word">
               {launch.note}
@@ -246,6 +283,12 @@ export function DetailPane(props: {
   );
 }
 
+const REVIEW: Record<string, string> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  REVIEW_REQUIRED: "waiting for approval",
+};
+
 const isToday = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
 
 const EVENT: Record<OrbisEvent["kind"], { label: string; fg: string }> = {
@@ -256,6 +299,9 @@ const EVENT: Record<OrbisEvent["kind"], { label: string; fg: string }> = {
   cleaned: { label: "cleaned up", fg: C.muted },
   cleanup_blocked: { label: "cleanup blocked", fg: C.red },
   issue_created: { label: "issue created", fg: C.accent },
+  resumed: { label: "tab reopened", fg: C.yellow },
+  handoff: { label: "handed off", fg: C.orange },
+  wrap_up: { label: "wrap-up sent", fg: C.green },
 };
 
 function EventRow({ e, title, time }: { e: OrbisEvent; title: string; time: string }) {
@@ -391,7 +437,7 @@ export function StatsView(props: {
       ))}
       <box height={1} />
       <text fg={C.dim} wrapMode="none" truncate>
-        Tokens and agent time come from Claude Code and Codex transcripts; other agents count as -.
+        Tokens and agent time come from Claude Code, Codex and Grok transcripts; other agents count as -.
       </text>
     </box>
   );
@@ -441,6 +487,24 @@ export function SettingsView(props: { cfg: Config; cursor: number; connected: Re
               <span fg={C.dim}>{"on PR  ".padEnd(9)}</span>
               <span fg={C.text}>{prLabel}</span>
             </text>
+            {sel && (
+              <>
+                <text wrapMode="none" truncate>
+                  <span fg={C.dim}>{"login  ".padEnd(9)}</span>
+                  <span fg={a.env && Object.keys(a.env).length ? C.text : C.dim}>
+                    {a.env && Object.keys(a.env).length ? Object.entries(a.env).map(([k, v]) => `${k}=${v}`).join("  ") : "agent's default login"}
+                  </span>
+                </text>
+                <text wrapMode="none" truncate>
+                  <span fg={C.dim}>{"before ".padEnd(9)}</span>
+                  <span fg={a.preamble ? C.text : C.dim}>{a.preamble ?? "nothing added to the launch prompt"}</span>
+                </text>
+                <text wrapMode="none" truncate>
+                  <span fg={C.dim}>{"merged ".padEnd(9)}</span>
+                  <span fg={a.on_merge ? C.text : C.dim}>{a.on_merge ?? "clean up right away"}</span>
+                </text>
+              </>
+            )}
           </box>
         );
       })}
@@ -455,24 +519,244 @@ export function SettingsView(props: { cfg: Config; cursor: number; connected: Re
   );
 }
 
+export type InboxRow =
+  | { kind: "update"; u: Update }
+  | { kind: "batch"; b: Batch }
+  | { kind: "draft"; b: Batch; index: number };
+
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+
+function Section({ label, count, fg }: { label: string; count: number | string; fg: string }) {
+  return (
+    <text wrapMode="none" truncate>
+      <strong fg={fg}>{label}</strong>
+      <span fg={C.dim}>{`  ${count}`}</span>
+    </text>
+  );
+}
+
+/** 8 Inbox: unread Linear updates, then drafts that intake agents proposed. */
+export function InboxView(props: {
+  rows: InboxRow[];
+  offset: number;
+  cursor: number;
+  width: number;
+  updates: number;
+  checking: boolean;
+  showAccount: boolean;
+}) {
+  const out: ReactNode[] = [];
+  let section = "";
+  props.rows.forEach((row, n) => {
+    const idx = props.offset + n;
+    const sel = idx === props.cursor;
+    const sec = row.kind === "update" ? "u" : "d";
+    if (sec !== section) {
+      section = sec;
+      out.push(
+        sec === "u"
+          ? <Section key={`s-${idx}`} label="Updates" count={props.updates} fg={C.text} />
+          : <Section key={`s-${idx}`} label="Drafts" count="from sources you pasted (a)" fg={C.text} />,
+      );
+    }
+    const lead = <span fg={C.accent}>{sel ? "▌ " : "  "}</span>;
+    if (row.kind === "update") {
+      const u = row.u;
+      out.push(
+        <box key={`u-${u.account}-${u.id}`} backgroundColor={sel ? C.selBg : undefined}>
+          <text wrapMode="none" truncate>
+            {lead}
+            <span fg={C.dim}>{cell(ago(u.createdAt), 5)}</span>
+            <span fg={C.dim}>{cell(u.issueId ?? "", 11)}</span>
+            {sel ? <strong fg={C.bright}>{cell(u.title, 44)}</strong> : <span fg={C.text}>{cell(u.title, 44)}</span>}
+            <span fg={C.muted}>{cell(u.subtitle, Math.max(10, props.width - 64 - (props.showAccount ? 10 : 0)))}</span>
+            {props.showAccount ? <span fg={C.dim}>{u.account}</span> : null}
+          </text>
+        </box>,
+      );
+      return;
+    }
+    if (row.kind === "batch") {
+      const b = row.b;
+      const open = openDrafts(b);
+      out.push(
+        <box key={`b-${b.id}`} backgroundColor={sel ? C.selBg : undefined}>
+          <text wrapMode="none" truncate>
+            {lead}
+            <span fg={C.dim}>{cell(ago(b.startedAt), 5)}</span>
+            <span fg={b.pending ? C.yellow : open ? C.accent : C.green}>
+              {cell(b.pending ? "reading…" : open ? `${open} to review` : "done", 14)}
+            </span>
+            <span fg={sel ? C.bright : C.text}>{cell(b.summary ?? b.source, Math.max(10, props.width - 34))}</span>
+            <span fg={C.dim}>{b.account}</span>
+          </text>
+        </box>,
+      );
+      return;
+    }
+    const d = row.b.drafts[row.index]!;
+    out.push(
+      <box key={`d-${row.b.id}-${row.index}`} backgroundColor={sel ? C.selBg : undefined}>
+        <text wrapMode="none" truncate>
+          {lead}
+          <span fg={C.dim}>{"   └ "}</span>
+          <span fg={d.created ? C.green : d.dropped ? C.dim : C.muted}>{cell(d.created ?? (d.dropped ? "dropped" : "draft"), 11)}</span>
+          {sel ? <strong fg={C.bright}>{cell(d.title, props.width - 40)}</strong> : <span fg={d.dropped ? C.dim : C.text}>{cell(d.title, props.width - 40)}</span>}
+          <span fg={C.dim}>{d.team ?? ""}</span>
+        </text>
+      </box>,
+    );
+  });
+  if (!props.rows.length) {
+    out.push(
+      <text key="empty" fg={C.dim} wrapMode="word">
+        {props.checking
+          ? "Checking Linear for updates…"
+          : "No unread updates in Linear. Press a to paste a Slack thread, a Granola meeting, a video or notes: an agent reads it and proposes issues here."}
+      </text>,
+    );
+  }
+  return <>{out}</>;
+}
+
+/** Text shown in the details pane for the selected inbox row. */
+export function InboxDetail({ row, height }: { row?: InboxRow; height: number }) {
+  if (!row) return <text fg={C.dim}>Nothing selected.</text>;
+  if (row.kind === "update") {
+    return (
+      <box flexDirection="column" height={height} overflow="hidden">
+        <text fg={C.bright} wrapMode="word"><strong>{row.u.title}</strong></text>
+        <box height={1} />
+        <text fg={C.text} wrapMode="word">{row.u.subtitle}</text>
+        <box height={1} />
+        <text fg={C.dim} wrapMode="char">{row.u.url}</text>
+        <box height={1} />
+        <text fg={C.dim} wrapMode="word">{"enter open in Linear · m mark read · L launch the issue"}</text>
+      </box>
+    );
+  }
+  if (row.kind === "batch") {
+    return (
+      <box flexDirection="column" height={height} overflow="hidden">
+        <text fg={C.bright} wrapMode="word"><strong>{row.b.summary ?? "Reading the source…"}</strong></text>
+        <box height={1} />
+        <text fg={C.muted} wrapMode="char">{row.b.source}</text>
+        <box height={1} />
+        <text fg={C.dim} wrapMode="word">
+          {row.b.pending ? "The agent is still reading it in the orbis-inbox session. enter goes to its tab." : `${row.b.drafts.length} drafts.`}
+        </text>
+      </box>
+    );
+  }
+  const d = row.b.drafts[row.index]!;
+  return (
+    <box flexDirection="column" height={height} overflow="hidden">
+      <text fg={C.bright} wrapMode="word"><strong>{d.title}</strong></text>
+      <box height={1} />
+      <Field label="Team"><span fg={C.text}>{d.team ?? "pick when creating"}</span></Field>
+      {d.project && <Field label="Project"><span fg={C.text}>{d.project}</span></Field>}
+      {d.created && <Field label="Created"><span fg={C.green}>{d.created}</span></Field>}
+      <box height={1} />
+      <text fg={C.muted} wrapMode="word">{plainText(d.description)}</text>
+      <box height={1} />
+      <text fg={C.dim} wrapMode="word">{"enter create in Linear · d drop"}</text>
+    </box>
+  );
+}
+
+export type JobsRow = { kind: "orphan"; o: Orphan } | { kind: "job"; j: Job };
+
+/** 9 Jobs: worktrees no session owns, then scheduled jobs. */
+export function JobsView(props: { rows: JobsRow[]; offset: number; cursor: number; width: number; scanning: boolean; orphans: number; jobs: number }) {
+  const out: ReactNode[] = [];
+  let section = "";
+  props.rows.forEach((row, n) => {
+    const idx = props.offset + n;
+    const sel = idx === props.cursor;
+    if (row.kind !== section) {
+      section = row.kind;
+      out.push(
+        row.kind === "orphan"
+          ? <Section key={`s-${idx}`} label="Worktrees left behind" count={props.orphans} fg={C.text} />
+          : <Section key={`s-${idx}`} label="Scheduled jobs" count={`${props.jobs} · Codex automations and launchd; read only`} fg={C.text} />,
+      );
+    }
+    const lead = <span fg={C.accent}>{sel ? "▌ " : "  "}</span>;
+    if (row.kind === "orphan") {
+      const o = row.o;
+      const state =
+        o.empty ? "empty folder" : o.dirty ? `${o.dirty} uncommitted` : o.ahead === null ? "never pushed" : o.ahead ? `${o.ahead} unpushed` : "clean";
+      const pr = o.empty ? "" : o.pr ? `PR #${o.pr.number} ${o.pr.state.toLowerCase()}` : "no PR";
+      out.push(
+        <box key={o.dir} backgroundColor={sel ? C.selBg : undefined}>
+          <text wrapMode="none" truncate>
+            {lead}
+            <span fg={sel ? C.bright : C.text}>{cell(o.dir.replace(process.env.HOME ?? "", "~"), Math.max(20, props.width - 50))}</span>
+            <span fg={state === "clean" || state === "empty folder" ? C.green : C.orange}>{cell(state, 16)}</span>
+            <span fg={o.pr?.state === "MERGED" ? C.green : C.muted}>{cell(pr, 18)}</span>
+            <span fg={C.dim}>{shortDate(o.lastCommit)}</span>
+          </text>
+        </box>,
+      );
+      return;
+    }
+    const j = row.j;
+    const health =
+      j.source === "codex" ? j.status
+      : j.running ? "running"
+      : j.status !== "loaded" ? "not loaded"
+      : j.lastExit === 0 || j.lastExit === null ? "ok"
+      : `exit ${j.lastExit}`;
+    const fg = health === "active" || health === "ok" || health === "running" ? C.green : health === "paused" ? C.dim : C.red;
+    out.push(
+      <box key={`${j.source}-${j.name}`} backgroundColor={sel ? C.selBg : undefined}>
+        <text wrapMode="none" truncate>
+          {lead}
+          <span fg={C.dim}>{cell(j.source, 8)}</span>
+          <span fg={sel ? C.bright : C.text}>{cell(j.name, 40)}</span>
+          <span fg={C.muted}>{cell(j.schedule, 28)}</span>
+          <span fg={fg}>{health}</span>
+        </text>
+      </box>,
+    );
+  });
+  if (!props.rows.length) {
+    out.push(<text key="e" fg={C.dim}>{props.scanning ? "Looking for worktrees and scheduled jobs…" : "No worktrees left behind and no scheduled jobs found."}</text>);
+  }
+  return <>{out}</>;
+}
+
 export type Modal =
-  | { kind: "repo"; issue: Issue; background: boolean; repos: string[]; index: number }
+  | { kind: "repo"; issue: Issue; background: boolean; repos: string[]; index: number; goal?: boolean }
   | { kind: "new-title"; account: string; value: string }
-  | { kind: "new-team"; account: string; title: string; teams: Team[]; index: number; start: boolean }
   | { kind: "confirm-remove"; account: string }
   | { kind: "edit-roots"; account: string; value: string }
   | { kind: "edit-pr"; account: string; index: number; custom: string; editing: boolean }
   | { kind: "pick-agent"; account: string; index: number }
+  | { kind: "new-team"; account: string; title: string; teams: Team[]; index: number; start: boolean; description?: string; draft?: { batch: Batch; index: number } }
+  | { kind: "source"; account: string; value: string }
+  | { kind: "local-title"; account: string; value: string; goal: boolean }
+  | { kind: "local-repo"; account: string; title: string; repos: string[]; index: number; goal: boolean }
+  | { kind: "handoff"; launch: Launch; index: number }
+  | { kind: "confirm-orphan"; orphan: Orphan }
+  | { kind: "edit-text"; account: string; field: "env" | "preamble" | "on_merge"; value: string }
   | { kind: "help" };
 
 const HELP: Array<[string, string]> = [
-  ["1-7", "switch view"],
+  ["1-9", "switch view"],
   ["↑↓ j k", "move"],
   ["tab", "filter by account"],
   ["← →", "filter by project"],
   ["/", "filter by text"],
-  ["enter", "launch issue · Sessions: jump to its tab"],
+  ["enter", "launch issue · Sessions: jump to its tab, or reopen a lost one"],
   ["b", "launch in the background"],
+  ["G", "launch with a goal: a done condition the agent must prove"],
+  ["L", "local task with no Linear issue (worktree, tab, agent)"],
+  ["H", "Sessions: hand the work to another agent"],
+  ["D", "Sessions: start the dev server on a free port and open it"],
   ["x", "mark several, then enter or b"],
   ["space", "show or hide sub-issues"],
   ["F", "only sub-issues"],
@@ -482,9 +766,11 @@ const HELP: Array<[string, string]> = [
   ["o / O", "open issue / pull request in the browser"],
   ["c / C", "clean up a session (C skips the safety checks)"],
   ["n", "new issue"],
+  ["Inbox", "a paste a source · enter open or create · m mark read · d drop · L launch"],
+  ["Jobs", "d remove a worktree left behind (same checks as wt-rm)"],
   ["r", "refresh"],
   ["Stats: t g", "time range · group by issue or project"],
-  ["Settings", "a add · R reconnect · x remove · g agent · f folders · p PR · N notifications"],
+  ["Settings", "a add · R reconnect · x remove · g agent · f folders · p PR · l login · b before · m merged · N notifications"],
   ["q", "quit"],
 ];
 
@@ -515,6 +801,26 @@ function Choice({ sel, label, extra }: { sel: boolean; label: string; extra?: st
     </box>
   );
 }
+
+function Input({ value, wrap }: { value: string; wrap?: boolean }) {
+  return (
+    <box border borderStyle="single" borderColor={C.accent} paddingLeft={1} paddingRight={1}>
+      <text fg={C.bright} wrapMode={wrap ? "char" : "none"} truncate={!wrap}>{`${value}▏`}</text>
+    </box>
+  );
+}
+
+const FIELD_HELP: Record<"env" | "preamble" | "on_merge", [string, string]> = {
+  env: [
+    "Agent login for this workspace",
+    "NAME=path pairs, separated by spaces, e.g. CLAUDE_CONFIG_DIR=~/.claude-personal CODEX_HOME=~/.codex-personal. Paths only, never tokens: Rex saves them with the tab. Empty uses the agent's default login.",
+  ],
+  preamble: ["Added before every launch prompt", "e.g. Read the project's notes in engram and the Second Brain before you start."],
+  on_merge: [
+    "Sent to the agent when its PR merges",
+    "orbis waits until the agent goes idle (30 min at most), then cleans up. e.g. Close the session: save a summary and note what you learned. Empty cleans up right away.",
+  ],
+};
 
 export function ModalView({ modal, accounts, installed }: { modal: Modal; accounts: string[]; installed: string[] }) {
   return (
@@ -606,6 +912,70 @@ export function ModalView({ modal, accounts, installed }: { modal: Modal; accoun
           {Object.keys(AGENTS).map((a, i) => (
             <Choice key={a} sel={i === modal.index} label={AGENTS[a]!.label} extra={installed.includes(a) ? "installed" : "not found"} />
           ))}
+        </>
+      )}
+      {modal.kind === "source" && (
+        <>
+          <Title>Paste a source</Title>
+          <Sub>{`A Slack link, a Granola meeting, a Loom or Drive video, or notes. Workspace: ${modal.account}${accounts.length > 1 ? " (tab to switch)" : ""}`}</Sub>
+          <Sub>An agent reads it in the orbis-inbox session and proposes issues; nothing is created until you approve each one. enter start · esc cancel</Sub>
+          <box height={1} />
+          <Input value={modal.value} wrap />
+        </>
+      )}
+      {modal.kind === "local-title" && (
+        <>
+          <Title>Local task (no Linear issue)</Title>
+          <Sub>{`What should the agent do? Uses ${modal.account}'s agent and PR settings${accounts.length > 1 ? " (tab to switch)" : ""}. ctrl+g goal mode: ${modal.goal ? "on" : "off"} · enter next · esc cancel`}</Sub>
+          <box height={1} />
+          <Input value={modal.value} wrap />
+        </>
+      )}
+      {modal.kind === "local-repo" && (
+        <>
+          <Title>{`Which repo for "${modal.title}"?`}</Title>
+          <Sub>enter launch · esc cancel</Sub>
+          <box height={1} />
+          {modal.repos.slice(Math.max(0, modal.index - 8), Math.max(0, modal.index - 8) + 16).map((r) => (
+            <Choice key={r} sel={r === modal.repos[modal.index]} label={r.replace(process.env.HOME ?? "", "~")} />
+          ))}
+        </>
+      )}
+      {modal.kind === "handoff" && (
+        <>
+          <Title>{`Hand ${modal.launch.issueId} to another agent`}</Title>
+          <Sub>The new agent gets the issue, the branch's commits and changes, and where the old conversation is. enter pick · esc cancel</Sub>
+          <box height={1} />
+          {Object.keys(AGENTS).map((a, i) => (
+            <Choice
+              key={a}
+              sel={i === modal.index}
+              label={AGENTS[a]!.label}
+              extra={a === modal.launch.agent ? "current: reopens its conversation" : installed.includes(a) ? "installed" : "not found"}
+            />
+          ))}
+        </>
+      )}
+      {modal.kind === "confirm-orphan" && (
+        <>
+          <Title>{`Remove ${modal.orphan.dir.replace(process.env.HOME ?? "", "~")}?`}</Title>
+          <box height={1} />
+          <text fg={C.muted} wrapMode="word">
+            {modal.orphan.empty
+              ? "An empty folder a removed worktree left behind. orbis deletes it only while it holds no files."
+              : `Removes the worktree and its local branch ${modal.orphan.branch}, only if it has no uncommitted changes and nothing unpushed (the wt-rm rules). The remote branch and any PR stay.`}
+          </text>
+          <box height={1} />
+          <Sub>y remove · any other key cancels</Sub>
+        </>
+      )}
+      {modal.kind === "edit-text" && (
+        <>
+          <Title>{`${FIELD_HELP[modal.field][0]} (${modal.account})`}</Title>
+          <text fg={C.dim} wrapMode="word">{FIELD_HELP[modal.field][1]}</text>
+          <Sub>enter save · esc cancel</Sub>
+          <box height={1} />
+          <Input value={modal.value} wrap />
         </>
       )}
       {modal.kind === "edit-pr" && (

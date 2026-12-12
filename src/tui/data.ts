@@ -68,12 +68,20 @@ export async function listTeams(account: string): Promise<Team[]> {
 }
 
 /** Create an issue assigned to me in Todo. Returns its identifier. */
-export async function createIssue(account: string, team: string, title: string): Promise<string> {
+export async function createIssue(
+  account: string,
+  team: string,
+  title: string,
+  extra: { description?: string; project?: string; priority?: number } = {},
+): Promise<string> {
   const res = await callTool<{ id?: string; identifier?: string }>(await linear(account), "save_issue", {
     team,
     title,
     assignee: "me",
     state: "Todo",
+    ...(extra.description ? { description: extra.description } : {}),
+    ...(extra.project ? { project: extra.project } : {}),
+    ...(extra.priority ? { priority: extra.priority } : {}),
   });
   return res.identifier ?? res.id ?? "";
 }

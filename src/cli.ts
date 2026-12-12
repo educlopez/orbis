@@ -85,7 +85,7 @@ async function main() {
     case "sync": {
       const state = await loadState();
       for (const l of Object.values(state.launches)) {
-        if (await syncLaunch(l)) console.log(`${l.key}: ${l.phase}${l.note ? ` (${l.note})` : ""}`);
+        if (await syncLaunch(l, cfg.accounts[l.account])) console.log(`${l.key}: ${l.phase}${l.note ? ` (${l.note})` : ""}`);
       }
       await saveState(state);
       return;

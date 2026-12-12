@@ -11,7 +11,7 @@
     "dev": "bun src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test test/unit",
-    "test:e2e": "ORBIS_AGENT_CMD=cat bun test/e2e-launch.ts /tmp/orbis-e2e",
+    "test:e2e": "ORBIS_AGENT_CMD=cat bun test/e2e-launch.ts /tmp/orbis-e2e && bun test/e2e-workflow.ts /tmp/orbis-e2e-flow",
     "build": "bun build src/cli.ts --compile --outfile dist/orbis"
   },
   "dependencies": {

@@ -2,8 +2,13 @@ import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from "@open
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AGENTS, installedAgents } from "../agents.ts";
 import { CONFIG_PATH, PR_PRESETS, repoFor, saveConfig, type Config } from "../config.ts";
-import { cleanupLaunch, launchIssue, syncLaunch } from "../launch.ts";
-import { connectAccount, forgetClient, issueChildren, whoami, type Issue } from "../linear/issues.ts";
+import { startDevServer, waitForPort } from "../dev.ts";
+import { listBatches, markDraft, openDrafts, startIntake, type Batch } from "../inbox.ts";
+import { findOrphans, listJobs, removeEmptyTree, type Job, type Orphan } from "../jobs.ts";
+import { cleanupLaunch, launchIssue, localTask, resumeLaunch, syncLaunch } from "../launch.ts";
+import { connectAccount, forgetClient, issueChildren, issueDetail, whoami, type Issue } from "../linear/issues.ts";
+import { markRead, unreadUpdates, type Update } from "../linear/updates.ts";
+import { canRemoveWorktree, mainWorktree, removeWorktree } from "../git.ts";
 import { notify } from "../notify.ts";
 import { deleteCredentials, hasCredentials } from "../linear/oauth.ts";
 import * as rex from "../rex.ts";
@@ -15,7 +20,10 @@ import { Hint, Onboarding } from "./Onboarding.tsx";
 import { C, editText, fitHints, SPINNER, tabLabel, type Key } from "./theme.ts";
 import {
   DetailPane,
+  InboxDetail,
+  InboxView,
   IssueList,
+  JobsView,
   LogView,
   ModalView,
   RANGES,
@@ -24,14 +32,18 @@ import {
   StatsView,
   TodayView,
   type AgentStates,
+  type InboxRow,
+  type JobsRow,
   type Modal,
 } from "./views.tsx";
 
-const VIEWS = ["Issues", "Backlog", "Sessions", "Today", "Log", "Stats", "Settings"] as const;
+const VIEWS = ["Issues", "Backlog", "Sessions", "Today", "Log", "Stats", "Settings", "Inbox", "Jobs"] as const;
 type View = (typeof VIEWS)[number];
 
 /** Poll PRs and agent status this often. */
 const SYNC_MS = 20_000;
+/** Poll Linear notifications this often. */
+const UPDATES_MS = 120_000;
 /** Show the details pane by default from this width up. */
 const WIDE = 130;
 
@@ -72,6 +84,13 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const [tick, setTick] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, Expansion>>({});
   const [subsOnly, setSubsOnly] = useState(false);
+  const [updates, setUpdates] = useState<Update[]>([]);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [orphans, setOrphans] = useState<Orphan[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const seenUpdates = useRef<Set<string> | null>(null);
   const busy = useRef(false);
   const cfgRef = useRef(cfg);
   cfgRef.current = cfg;
@@ -140,8 +159,12 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       for (const l of Object.values(s.launches)) {
         if (l.phase === "cleaned") continue;
         const before = l.phase;
-        if (await syncLaunch(l).catch(() => false)) changed = true;
+        const checksBefore = l.pr?.checks;
+        const lostBefore = !!l.lost;
+        if (await syncLaunch(l, cfgRef.current.accounts[l.account]).catch(() => false)) changed = true;
         const after = l.phase as Launch["phase"];
+        if (l.pr?.checks === "fail" && checksBefore && checksBefore !== "fail") alerts.push([`PR #${l.pr.number} checks failing`, `${l.issueId} ${l.title}`]);
+        if (l.lost && !lostBefore && after !== "cleaned") alerts.push([`${l.issueId}: tab lost`, "Open orbis, 3 Sessions, enter reopens it"]);
         if (before !== after) {
           if (after === "pr") alerts.push([`PR #${l.pr?.number} opened`, `${l.issueId} ${l.title}`]);
           if (after === "cleaned" && l.pr?.state === "MERGED") alerts.push([`${l.issueId} merged`, "Worktree, branch and tab cleaned up"]);
@@ -149,7 +172,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         }
         if (after === "cleaned") continue;
         live.push(l);
-        statuses[l.key] = await rex.agentStatus(l.sessionId, l.agentBlock).catch(() => null);
+        statuses[l.key] = l.lost ? null : await rex.agentStatus(l.sessionId, l.agentBlock).catch(() => null);
         const prev = lastAgent.current?.[l.key];
         if (lastAgent.current && statuses[l.key] === "blocked" && prev !== "blocked") {
           alerts.push([`${l.issueId} needs you`, l.title]);
@@ -161,10 +184,45 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       if (changed) await persist(s);
       else setState(s);
       void refreshUsage(live);
+      setBatches(await listBatches().catch(() => []));
     } finally {
       busy.current = false;
     }
   }, [persist, refreshUsage]);
+
+  const refreshUpdates = useCallback(async (c: Config) => {
+    setCheckingUpdates(true);
+    const all: Update[] = [];
+    for (const a of Object.keys(c.accounts)) all.push(...(await unreadUpdates(a).catch(() => [])));
+    all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    setUpdates(all);
+    setCheckingUpdates(false);
+    const ids = new Set(all.map((u) => `${u.account}:${u.id}`));
+    if (seenUpdates.current && cfgRef.current.notify !== false) {
+      const fresh = all.filter((u) => !seenUpdates.current!.has(`${u.account}:${u.id}`));
+      for (const u of fresh.slice(0, 3)) void notify(u.title, u.subtitle);
+      if (fresh.length > 3) void notify(`${fresh.length - 3} more Linear updates`, "Open orbis, 8 Inbox");
+    }
+    seenUpdates.current = new Set([...(seenUpdates.current ?? []), ...ids]);
+  }, []);
+
+  const refreshJobs = useCallback(async (c: Config, launches: Record<string, Launch>) => {
+    setScanning(true);
+    const roots = Object.values(c.accounts).flatMap((a) => a.roots);
+    const owned = new Set(Object.values(launches).filter((l) => l.phase !== "cleaned").map((l) => l.worktree));
+    const [j, o] = await Promise.all([listJobs().catch(() => []), findOrphans(roots, owned).catch(() => [])]);
+    setJobs(j);
+    setOrphans(o);
+    setScanning(false);
+  }, []);
+
+  useEffect(() => {
+    if (wizard === "first-run") return;
+    void refreshUpdates(cfgRef.current);
+    const t = setInterval(() => void refreshUpdates(cfgRef.current), UPDATES_MS);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizard === "first-run"]);
 
   useEffect(() => {
     if (wizard === "first-run") return;
@@ -182,6 +240,8 @@ export function App({ initialCfg }: { initialCfg: Config }) {
 
   useEffect(() => {
     if (view === "Stats") void refreshUsage(Object.values(state.launches));
+    if (view === "Jobs") void refreshJobs(cfg, state.launches);
+    if (view === "Inbox") void listBatches().then(setBatches);
   }, [view]);
 
   const source = view === "Backlog" ? backlog : issues;
@@ -237,7 +297,30 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     [state, accountFilter],
   );
 
-  const rows = view === "Sessions" ? sessions.length : view === "Settings" ? accounts.length : issueRows.length;
+  const inboxRows = useMemo<InboxRow[]>(() => {
+    const out: InboxRow[] = updates.filter((u) => !accountFilter || u.account === accountFilter).map((u) => ({ kind: "update" as const, u }));
+    const recent = Date.now() - 14 * 86_400_000;
+    for (const b of batches) {
+      if (accountFilter && b.account !== accountFilter) continue;
+      const open = openDrafts(b);
+      if (!b.pending && !open && Date.parse(b.startedAt) < recent) continue;
+      out.push({ kind: "batch", b });
+      if (open) b.drafts.forEach((_, index) => out.push({ kind: "draft", b, index }));
+    }
+    return out;
+  }, [updates, batches, accountFilter]);
+
+  const jobsRows = useMemo<JobsRow[]>(
+    () => [...orphans.map((o) => ({ kind: "orphan" as const, o })), ...jobs.map((j) => ({ kind: "job" as const, j }))],
+    [orphans, jobs],
+  );
+
+  const rows =
+    view === "Sessions" ? sessions.length
+    : view === "Settings" ? accounts.length
+    : view === "Inbox" ? inboxRows.length
+    : view === "Jobs" ? jobsRows.length
+    : issueRows.length;
   useEffect(() => {
     if (cursor >= rows) setCursor(Math.max(0, rows - 1));
   }, [rows, cursor]);
@@ -249,22 +332,24 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const currentIssue: Issue | undefined =
     current ?? (currentLaunch ? issues.find((i) => i.account === currentLaunch.account && i.id === currentLaunch.issueId) : undefined);
   const currentAccount = view === "Settings" ? accounts[cursor] : undefined;
+  const currentInbox = view === "Inbox" ? inboxRows[cursor] : undefined;
+  const currentJob = view === "Jobs" ? jobsRows[cursor] : undefined;
 
   const doLaunch = useCallback(
-    async (issue: Issue, background: boolean, repoOverride?: string) => {
+    async (issue: Issue, background: boolean, repoOverride?: string, goal = false) => {
       const acc = cfg.accounts[issue.account];
       if (!acc) return;
       const repo = repoOverride ?? repoFor(acc, issue.project, issue.team);
       if (!repo) {
         const repos = findRepos(acc.roots);
         if (!repos.length) return say(`No git repos under ${acc.roots.join(", ")}. Change the folders in 7 Settings (f).`, "error");
-        setModal({ kind: "repo", issue, background, repos, index: 0 });
+        setModal({ kind: "repo", issue, background, repos, index: 0, goal });
         return;
       }
-      say(`Launching ${issue.id}…`);
+      say(`Launching ${issue.id}${goal ? " with a goal" : ""}…`);
       try {
         const s = await loadState();
-        const l = await launchIssue({ state: s, issue, acc, repo, background });
+        const l = await launchIssue({ state: s, issue, acc, repo, background, goal });
         await persist(s);
         say(`Launched ${issue.id} in ${l.sessionLabel}${background ? " (background)" : ""}`, "ok");
         setIssues((xs) =>
@@ -278,12 +363,12 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   );
 
   const launchSelected = useCallback(
-    async (background: boolean) => {
+    async (background: boolean, goal = false) => {
       const targets = marked.size
         ? issueRows.map((r) => r.issue).filter((i) => marked.has(keyOf(i.account, i.id)))
         : current ? [current] : [];
       setMarked(new Set());
-      for (const t of targets) await doLaunch(t, targets.length > 1 ? true : background);
+      for (const t of targets) await doLaunch(t, targets.length > 1 ? true : background, undefined, goal);
     },
     [marked, issueRows, current, doLaunch],
   );
@@ -342,6 +427,8 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       return;
     }
     if (view === "Settings" && handleSettingsKey(key)) return;
+    if (view === "Inbox" && handleInboxKey(key)) return;
+    if (view === "Jobs" && key.name === "d" && currentJob?.kind === "orphan") return setModal({ kind: "confirm-orphan", orphan: currentJob.o });
     if (view === "Stats") {
       if (key.name === "t") return setRange((r) => (r + 1) % RANGES.length);
       if (key.name === "g") return setByProject((b) => !b);
@@ -412,8 +499,27 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         }
         return;
       case "return":
-        if (view === "Sessions" && currentLaunch) return void rex.focusWindow(currentLaunch.sessionId, currentLaunch.windowId);
+        if (view === "Sessions" && currentLaunch) {
+          if (currentLaunch.lost) return void reopen(currentLaunch);
+          return void rex.focusWindow(currentLaunch.sessionId, currentLaunch.windowId);
+        }
         if (isList) return void launchSelected(false);
+        return;
+      case "g":
+        if (key.shift && isList) return void launchSelected(false, true);
+        return;
+      case "l":
+        if (key.shift && accounts.length) {
+          setModal({ kind: "local-title", account: accountFilter ?? accounts[0]!, value: "", goal: false });
+        }
+        return;
+      case "h":
+        if (key.shift && currentLaunch) {
+          return setModal({ kind: "handoff", launch: currentLaunch, index: Math.max(0, Object.keys(AGENTS).indexOf(currentLaunch.agent)) });
+        }
+        return;
+      case "d":
+        if (key.shift && currentLaunch) return void devServer(currentLaunch);
         return;
       case "b":
         if (isList) return void launchSelected(true);
@@ -432,7 +538,12 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return;
       case "r":
         say("Refreshing…");
-        void Promise.all([refreshIssues(cfg), syncAll()]).then(() => say("Refreshed", "ok"));
+        void Promise.all([
+          refreshIssues(cfg),
+          syncAll(),
+          refreshUpdates(cfg),
+          ...(view === "Jobs" ? [refreshJobs(cfg, state.launches)] : []),
+        ]).then(() => say("Refreshed", "ok"));
         return;
       case "?":
         setModal({ kind: "help" });
@@ -473,6 +584,18 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         if (currentAccount && acc)
           setModal({ kind: "pick-agent", account: currentAccount, index: Math.max(0, Object.keys(AGENTS).indexOf(acc.agent)) });
         return true;
+      case "l":
+        if (currentAccount && acc) {
+          const value = Object.entries(acc.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");
+          setModal({ kind: "edit-text", account: currentAccount, field: "env", value });
+        }
+        return true;
+      case "b":
+        if (currentAccount && acc) setModal({ kind: "edit-text", account: currentAccount, field: "preamble", value: acc.preamble ?? "" });
+        return true;
+      case "m":
+        if (currentAccount && acc) setModal({ kind: "edit-text", account: currentAccount, field: "on_merge", value: acc.on_merge ?? "" });
+        return true;
       case "p":
         if (currentAccount && acc) {
           const preset = PR_PRESETS.findIndex((p) => p.text === acc.pr);
@@ -487,6 +610,142 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return true;
     }
     return false;
+  }
+
+  /** Inbox keys; returns true when it handled the key. */
+  function handleInboxKey(key: Key): boolean {
+    const row = currentInbox;
+    switch (key.name) {
+      case "a":
+        if (!accounts.length) return true;
+        setModal({ kind: "source", account: accountFilter ?? accounts[0]!, value: "" });
+        return true;
+      case "return":
+        if (!row) return true;
+        if (row.kind === "update") void run(["open", row.u.url]);
+        else if (row.kind === "batch") {
+          if (row.b.tab) void rex.focusWindow(row.b.tab.sessionId, row.b.tab.windowId);
+          else say("The intake tab is in the orbis-inbox session");
+        } else void createFromDraft(row.b, row.index);
+        return true;
+      case "m":
+        if (row?.kind === "update") {
+          const u = row.u;
+          setUpdates((xs) => xs.filter((x) => !(x.account === u.account && x.id === u.id)));
+          void markRead(u.account, u.id).catch((err) => say(`Mark read failed: ${(err as Error).message}`, "error"));
+        }
+        return true;
+      case "d":
+        if (row?.kind === "draft") {
+          void markDraft(row.b, row.index, { dropped: true }).then(async () => setBatches(await listBatches()));
+        }
+        return true;
+      case "l":
+        if (key.shift && row?.kind === "update" && row.u.issueId) {
+          const u = row.u;
+          const known = issues.find((i) => i.account === u.account && i.id === u.issueId);
+          if (known) void doLaunch(known, false);
+          else void issueDetail(u.account, u.issueId!).then((i) => doLaunch(i, false)).catch((err) => say((err as Error).message, "error"));
+          return true;
+        }
+        return false;
+    }
+    return false;
+  }
+
+  async function createFromDraft(batch: Batch, index: number) {
+    const d = batch.drafts[index]!;
+    if (d.created || d.dropped) return say(d.created ? `Already created as ${d.created}` : "Dropped");
+    say("Loading teams…");
+    try {
+      const teams = await listTeams(batch.account);
+      const want = (d.team ?? "").toLowerCase();
+      const hit = teams.findIndex((t) => t.key?.toLowerCase() === want || t.name.toLowerCase() === want);
+      setModal({
+        kind: "new-team",
+        account: batch.account,
+        title: d.title,
+        description: d.description,
+        teams,
+        index: Math.max(0, hit),
+        start: false,
+        draft: { batch, index },
+      });
+      say(" ");
+    } catch (err) {
+      say(`Could not load teams: ${(err as Error).message}`, "error");
+    }
+  }
+
+  async function reopen(l: Launch, agent?: string) {
+    const acc = cfg.accounts[l.account];
+    if (!acc) return say(`No settings for ${l.account}`, "error");
+    say(agent && agent !== l.agent ? `Handing ${l.issueId} to ${AGENTS[agent]?.label ?? agent}…` : `Reopening ${l.issueId}…`);
+    try {
+      const s = await loadState();
+      const live = s.launches[l.key];
+      if (!live) return;
+      const issue = issues.find((i) => i.account === l.account && i.id === l.issueId);
+      await resumeLaunch({ state: s, launch: live, acc, agent, issue });
+      await persist(s);
+      say(agent && agent !== l.agent ? `${l.issueId} handed to ${AGENTS[agent]?.label ?? agent}` : `Reopened ${l.issueId}`, "ok");
+    } catch (err) {
+      say(`${l.issueId}: ${(err as Error).message}`, "error");
+    }
+  }
+
+  async function devServer(l: Launch) {
+    if (l.lost || !(await rex.windowExists(l.sessionId, l.windowId))) return say(`${l.issueId}: its tab is gone, enter reopens it`, "error");
+    try {
+      const taken = new Set(Object.values(state.launches).map((x) => x.devPort).filter((p): p is number => !!p));
+      const port = await startDevServer({ sessionId: l.sessionId, shellBlock: l.shellBlock, worktree: l.worktree, taken });
+      const s = await loadState();
+      if (s.launches[l.key]) s.launches[l.key]!.devPort = port;
+      await persist(s);
+      say(`Starting the dev server for ${l.issueId} on port ${port}…`);
+      if (await waitForPort(port)) {
+        void run(["open", `http://localhost:${port}`]);
+        say(`${l.issueId} running on http://localhost:${port}`, "ok");
+      } else say(`Nothing on port ${port} after 2 min: check the shell pane in ${l.issueId}'s tab`, "error");
+    } catch (err) {
+      say(`Dev server: ${(err as Error).message}`, "error");
+    }
+  }
+
+  async function removeOrphan(o: Orphan) {
+    if (o.empty) {
+      try {
+        removeEmptyTree(o.dir);
+        setOrphans((xs) => xs.filter((x) => x.dir !== o.dir));
+        return say(`Removed ${o.dir.replace(process.env.HOME ?? "", "~")}`, "ok");
+      } catch (err) {
+        return say(`Kept it: ${(err as Error).message}`, "error");
+      }
+    }
+    const check = await canRemoveWorktree(o.dir);
+    if (!check.ok) return say(`Kept ${o.dir.replace(process.env.HOME ?? "", "~")}: ${check.reason.split("\n")[0]}`, "error");
+    try {
+      await removeWorktree(await mainWorktree(o.dir), o.dir, o.branch);
+      setOrphans((xs) => xs.filter((x) => x.dir !== o.dir));
+      say(`Removed ${o.dir.replace(process.env.HOME ?? "", "~")}`, "ok");
+    } catch (err) {
+      say(`Remove failed: ${(err as Error).message}`, "error");
+    }
+  }
+
+  async function startLocal(account: string, title: string, repo: string, goal: boolean) {
+    const acc = cfg.accounts[account];
+    if (!acc) return;
+    const issue = localTask(account, title, "", repo);
+    say(`Launching local task in ${repo.replace(process.env.HOME ?? "", "~")}…`);
+    try {
+      const s = await loadState();
+      await launchIssue({ state: s, issue, acc, repo, local: true, goal });
+      await persist(s);
+      say(`Launched ${issue.id} (${issue.branch})`, "ok");
+    } catch (err) {
+      say(`Local task failed: ${(err as Error).message}`, "error");
+    }
   }
 
   async function toggleExpand(issue: Issue) {
@@ -566,7 +825,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   function typeIntoModal(key: Key) {
     setModal((m) => {
       if (!m) return m;
-      if (m.kind === "edit-roots" || m.kind === "new-title") return { ...m, value: editText(m.value, key) ?? m.value };
+      if (m.kind === "edit-roots" || m.kind === "new-title" || m.kind === "source" || m.kind === "local-title" || m.kind === "edit-text") {
+        return { ...m, value: editText(m.value, key) ?? m.value };
+      }
       if (m.kind === "edit-pr" && m.editing) return { ...m, custom: editText(m.custom, key) ?? m.custom };
       return m;
     });
@@ -602,9 +863,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           const repos = { ...acc.repos, [modal.issue.project ?? modal.issue.team]: repo.replace(process.env.HOME ?? "", "~") };
           const next: Config = { ...cfg, accounts: { ...cfg.accounts, [modal.issue.account]: { ...acc, repos } } };
           void updateCfg(next);
-          const { issue, background } = modal;
+          const { issue, background, goal } = modal;
           setModal(null);
-          void doLaunch(issue, background, repo);
+          void doLaunch(issue, background, repo, goal);
         }
         return;
       case "pick-agent": {
@@ -662,19 +923,114 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         typeIntoModal(key);
         return;
       }
+      case "source": {
+        if (key.name === "tab") {
+          const i = accounts.indexOf(modal.account);
+          return setModal({ ...modal, account: accounts[(i + 1) % accounts.length]! });
+        }
+        if (key.name === "return") {
+          const source = modal.value.trim();
+          if (!source) return;
+          const { account } = modal;
+          const acc = cfg.accounts[account]!;
+          setModal(null);
+          say("Starting an agent to read it…");
+          void (async () => {
+            try {
+              const s = await loadState();
+              await startIntake({ state: s, account, acc, source, focus: false });
+              await persist(s);
+              setBatches(await listBatches());
+              say("Reading it in the orbis-inbox session. Drafts show up here when it is done.", "ok");
+            } catch (err) {
+              say(`Could not start: ${(err as Error).message}`, "error");
+            }
+          })();
+          return;
+        }
+        typeIntoModal(key);
+        return;
+      }
+      case "local-title": {
+        if (key.name === "tab") {
+          const i = accounts.indexOf(modal.account);
+          return setModal({ ...modal, account: accounts[(i + 1) % accounts.length]! });
+        }
+        if (key.ctrl && key.name === "g") return setModal({ ...modal, goal: !modal.goal });
+        if (key.name === "return") {
+          const title = modal.value.trim();
+          if (!title) return;
+          const repos = findRepos(cfg.accounts[modal.account]!.roots);
+          if (!repos.length) return say("No git repos under this workspace's folders (7 Settings, f)", "error");
+          return setModal({ kind: "local-repo", account: modal.account, title, repos, index: 0, goal: modal.goal });
+        }
+        typeIntoModal(key);
+        return;
+      }
+      case "local-repo":
+        if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, modal.repos.length - 1) });
+        if (up) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
+        if (key.name === "return") {
+          const { account, title, goal } = modal;
+          const repo = modal.repos[modal.index]!;
+          setModal(null);
+          void startLocal(account, title, repo, goal);
+        }
+        return;
+      case "handoff": {
+        const names = Object.keys(AGENTS);
+        if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, names.length - 1) });
+        if (up) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
+        if (key.name === "return") {
+          const { launch } = modal;
+          setModal(null);
+          void reopen(launch, names[modal.index]!);
+        }
+        return;
+      }
+      case "confirm-orphan":
+        setModal(null);
+        if (key.name === "y") void removeOrphan(modal.orphan);
+        return;
+      case "edit-text": {
+        if (key.name === "return") {
+          const v = modal.value.trim();
+          if (modal.field === "env") {
+            const env: Record<string, string> = {};
+            for (const pair of v.split(/\s+/).filter(Boolean)) {
+              const eq = pair.indexOf("=");
+              if (eq <= 0) return say(`Not NAME=path: ${pair}`, "error");
+              const name = pair.slice(0, eq);
+              if (/TOKEN|KEY|SECRET|PASSWORD/i.test(name)) return say("Only paths here, never tokens or keys: Rex saves them with the tab", "error");
+              env[name] = pair.slice(eq + 1);
+            }
+            setAccountField(modal.account, { env: Object.keys(env).length ? env : undefined });
+          } else {
+            setAccountField(modal.account, { [modal.field]: v || undefined });
+          }
+          return setModal(null);
+        }
+        typeIntoModal(key);
+        return;
+      }
       case "new-team":
         if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, modal.teams.length - 1) });
         if (up) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
         if (key.name === "s") return setModal({ ...modal, start: !modal.start });
         if (key.name === "return") {
           const team = modal.teams[modal.index]!;
-          const { account, title, start } = modal;
+          const { account, title, start, description, draft } = modal;
           setModal(null);
           say(`Creating issue in ${team.name}…`);
-          void createIssue(account, team.id, title)
+          const d = draft ? draft.batch.drafts[draft.index] : undefined;
+          void createIssue(account, team.id, title, { description, project: d?.project, priority: d?.priority })
             .then(async (id) => {
               await logEvent("issue_created", keyOf(account, id), title);
               setEvents(await readEvents());
+              if (draft) {
+                await markDraft(draft.batch, draft.index, { created: id });
+                setBatches(await listBatches());
+              }
               say(`Created ${id}`, "ok");
               await refreshIssues(cfg);
               if (start) {
@@ -721,23 +1077,27 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const tabsLen = (size: number) => 7 + VIEWS.reduce((n, v, i) => n + 4 + (v === view ? v.length + 1 : tabLabel(v, size).length), 0);
   const tabSize = [99, 3, 0].find((sz) => tabsLen(sz) + statusLen <= width - 2) ?? 0;
 
-  const paneW = showDetails && (isList || view === "Sessions") ? Math.min(64, Math.max(36, Math.floor(width * 0.34))) : 0;
+  const paneW = showDetails && (isList || view === "Sessions" || view === "Inbox") ? Math.min(64, Math.max(36, Math.floor(width * 0.34))) : 0;
   const listW = width - 2 - (paneW ? paneW + 1 : 0);
   const bodyH = Math.max(5, height - 7);
-  const groupRows = isList ? Object.keys(counts).length : 0;
+  const groupRows = isList ? Object.keys(counts).length : view === "Inbox" || view === "Jobs" ? 2 : 0;
   const visible = Math.max(3, bodyH - groupRows);
   const top = Math.max(0, Math.min(cursor - Math.floor(visible / 2), rows - visible));
 
   const hints: Array<[string, string]> =
     view === "Settings"
-      ? [["a", "add workspace"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["p", "PR"], ["N", "notifications"], ["e", "edit file"]]
+      ? [["a", "add workspace"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["p", "PR"], ["l", "login"], ["b", "before"], ["m", "merged"], ["N", "notifications"], ["e", "edit file"]]
+      : view === "Inbox"
+        ? [["a", "paste a source"], ["enter", currentInbox?.kind === "draft" ? "create" : "open"], ["m", "mark read"], ["d", "drop draft"], ["L", "launch issue"], ["tab", "account"], ["?", "help"]]
+      : view === "Jobs"
+        ? [["d", "remove worktree"], ["r", "refresh"], ["?", "help"]]
       : view === "Sessions"
-        ? [["enter", "go to tab"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["c", "clean up"], ["i", "details"], ["?", "help"]]
+        ? [["enter", currentLaunch?.lost ? "reopen" : "go to tab"], ["H", "hand off"], ["D", "dev server"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["c", "clean up"], ["L", "local task"], ["?", "help"]]
         : view === "Stats"
           ? [["t", "range"], ["g", "issue / project"], ["?", "help"]]
           : view === "Today" || view === "Log"
             ? [["?", "help"], ["q", "quit"]]
-            : [["enter", "launch"], ["b", "background"], ["x", "mark"], ["space", "sub-issues"], ["/", "filter"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["?", "help"]];
+            : [["enter", "launch"], ["b", "background"], ["G", "goal"], ["x", "mark"], ["space", "sub-issues"], ["/", "filter"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["L", "local task"], ["?", "help"]];
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor={C.bg}>
@@ -826,9 +1186,34 @@ export function App({ initialCfg }: { initialCfg: Config }) {
             <StatsView events={events} launches={state.launches} usage={usage} range={range} byProject={byProject} width={listW} height={bodyH} />
           )}
           {view === "Settings" && <SettingsView cfg={cfg} cursor={cursor} connected={connected} />}
+          {view === "Inbox" && (
+            <InboxView
+              rows={inboxRows.slice(top, top + visible)}
+              offset={top}
+              cursor={cursor}
+              width={listW}
+              updates={updates.filter((u) => !accountFilter || u.account === accountFilter).length}
+              checking={checkingUpdates && !updates.length}
+              showAccount={accounts.length > 1 && !accountFilter}
+            />
+          )}
+          {view === "Jobs" && (
+            <JobsView
+              rows={jobsRows.slice(top, top + visible)}
+              offset={top}
+              cursor={cursor}
+              width={listW}
+              scanning={scanning}
+              orphans={orphans.length}
+              jobs={jobs.length}
+            />
+          )}
         </box>
         {paneW > 0 && (
           <box width={paneW} marginLeft={1} border={["left"]} borderColor={C.line} paddingLeft={2} height={bodyH}>
+            {view === "Inbox" ? (
+              <InboxDetail row={currentInbox} height={bodyH} />
+            ) : (
             <DetailPane
               issue={currentIssue}
               launch={currentLaunch}
@@ -837,6 +1222,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
               height={bodyH}
               width={paneW - 3}
             />
+            )}
           </box>
         )}
       </box>
@@ -846,7 +1232,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       <box flexDirection="column" paddingLeft={1} paddingRight={1} backgroundColor={C.panel}>
         <Hint keys={fitHints(hints, width - 2)} />
         <text wrapMode="none" truncate fg={flash?.kind === "error" ? C.red : flash?.kind === "ok" ? C.green : C.muted}>
-          {flash?.text ?? (isList || view === "Sessions" || view === "Settings" ? `${rows} ${view === "Sessions" ? "sessions" : view === "Settings" ? "workspaces" : "issues"}${marked.size ? ` · ${marked.size} marked` : ""}` : " ")}
+          {flash?.text ?? (isList || view === "Sessions" || view === "Settings" || view === "Inbox" || view === "Jobs" ? `${rows} ${view === "Sessions" ? "sessions" : view === "Settings" ? "workspaces" : view === "Inbox" ? "items" : view === "Jobs" ? "items" : "issues"}${marked.size ? ` · ${marked.size} marked` : ""}` : " ")}
         </text>
       </box>
     </box>
