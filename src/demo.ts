@@ -151,6 +151,14 @@ export function demoLinear(account: string, name: string, args: Record<string, u
     }
     case "list_issues": {
       if (args.parentId) return { issues: [], hasNextPage: false };
+      // Server-side search (ctrl+k): every issue of the workspace, whoever it is assigned to.
+      if (typeof args.query === "string") {
+        const words = args.query.toLowerCase().split(/\s+/).filter(Boolean);
+        const hits = ISSUES.filter(
+          (i) => i.account === account && words.every((w) => `${i.id} ${i.title} ${i.description}`.toLowerCase().includes(w)),
+        );
+        return { issues: hits.map(rawIssue), hasNextPage: false };
+      }
       const list = mine.filter((i) => i.statusType === args.state).map(rawIssue);
       return { issues: list, hasNextPage: false };
     }
