@@ -6,6 +6,10 @@ import { parse, stringify } from "smol-toml";
 import { expandHome } from "./sh.ts";
 
 export type AccountConfig = {
+  /** Where the issues come from: a Linear workspace (default) or GitHub Issues through gh. */
+  kind?: "linear" | "github";
+  /** GitHub only: owner/repo or owner entries to watch. Empty watches every issue assigned to you. */
+  watch?: string[];
   /** Linear workspace name and URL, filled in when the account connects. */
   workspace?: string;
   url?: string;
@@ -39,6 +43,8 @@ export const DEFAULT_GOAL =
 export type Config = {
   /** macOS notifications when an agent needs you, a PR opens or work merges (default on). */
   notify?: boolean;
+  /** Upgrade orbis in the background when a new release is out (Homebrew installs only; default on). */
+  auto_update?: boolean;
   accounts: Record<string, AccountConfig>;
 };
 
@@ -72,9 +78,11 @@ export function suggestRoots(): string[] {
   return (found.length ? found : [home]).map((p) => p.replace(home, "~"));
 }
 
+export const isGithub = (acc: AccountConfig | undefined) => acc?.kind === "github";
+
 export async function loadConfig(): Promise<Config> {
   const file = Bun.file(CONFIG_PATH);
-  if (!(await file.exists())) return { notify: true, accounts: {} };
+  if (!(await file.exists())) return { notify: true, auto_update: true, accounts: {} };
   const raw = parse(await file.text()) as unknown as { accounts?: Record<string, AccountConfig & { pr_flow?: string }> };
   const accounts: Record<string, AccountConfig> = {};
   for (const [name, acc] of Object.entries(raw.accounts ?? {})) {
@@ -88,14 +96,15 @@ export async function loadConfig(): Promise<Config> {
       repos: acc.repos ?? {},
     };
   }
-  return { notify: (raw as { notify?: boolean }).notify ?? true, accounts };
+  const top = raw as { notify?: boolean; auto_update?: boolean };
+  return { notify: top.notify ?? true, auto_update: top.auto_update ?? true, accounts };
 }
 
 export async function saveConfig(cfg: Config): Promise<void> {
   await mkdir(dirname(CONFIG_PATH), { recursive: true });
   const header =
-    "# orbis config. Each account is a Linear workspace; add or remove them in orbis (7 Settings).\n" +
-    "# repos maps a Linear project (or team) name to a local repo; orbis fills it in when you pick one.\n\n";
+    "# orbis config. Each account is a Linear workspace or, with kind = \"github\", GitHub Issues; add or remove them in orbis (7 Settings).\n" +
+    "# repos maps a Linear project (or team, or GitHub repo) name to a local repo; orbis fills it in when you pick one.\n\n";
   // TOML has no null: drop unset fields (e.g. an empty on_merge) before writing.
   const clean = JSON.parse(JSON.stringify(cfg)) as Record<string, unknown>;
   await Bun.write(CONFIG_PATH, header + stringify(clean) + "\n");

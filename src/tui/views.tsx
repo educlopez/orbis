@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AGENTS } from "../agents.ts";
-import { PR_PRESETS, type Config } from "../config.ts";
+import { isGithub, PR_PRESETS, type Config } from "../config.ts";
+import type { Check } from "../doctor.ts";
 import type { Batch } from "../inbox.ts";
 import { openDrafts } from "../inbox.ts";
 import type { Job, Orphan } from "../jobs.ts";
@@ -40,8 +41,8 @@ export function statusChip(launch: Launch | undefined, agent: string | null | un
 }
 
 /** Column widths that fit the list's width: optional columns drop out when narrow. */
-export function columns(width: number) {
-  const c = { lead: 4, prio: 4, id: 11, project: 0, labels: 0, status: 15, date: 0, title: 0 };
+export function columns(width: number, idWidth = 11) {
+  const c = { lead: 4, prio: 4, id: idWidth, project: 0, labels: 0, status: 15, date: 0, title: 0 };
   if (width >= 80) c.date = 7;
   if (width >= 96) c.project = 22;
   if (width >= 120) c.labels = 12;
@@ -67,7 +68,8 @@ export function IssueList(props: {
   width: number;
   showAccount: boolean;
 }) {
-  const col = columns(props.width);
+  // GitHub ids (repo#123) run longer than Linear's.
+  const col = columns(props.width, Math.min(22, Math.max(11, ...props.rows.map((r) => r.issue.id.length + 1))));
   let lastGroup = "";
   const out: ReactNode[] = [];
   props.rows.forEach((row, n) => {
@@ -448,7 +450,7 @@ export function SettingsView(props: { cfg: Config; cursor: number; connected: Re
   return (
     <box flexDirection="column">
       <text fg={C.muted} wrapMode="none" truncate>
-        Linear workspaces. Each one has its own agent, repo folders and PR instruction.
+        Workspaces: Linear or GitHub Issues. Each one has its own agent, repo folders and PR instruction. d runs the doctor.
       </text>
       <box height={1} />
       {names.map((name, i) => {
@@ -469,7 +471,11 @@ export function SettingsView(props: { cfg: Config; cursor: number; connected: Re
           >
             <text wrapMode="none" truncate>
               <strong fg={sel ? C.bright : C.text}>{name}</strong>
-              <span fg={C.dim}>{`  ${a.workspace ?? ""}${a.user ? ` · ${a.user}` : ""}   `}</span>
+              <span fg={C.dim}>
+                {isGithub(a)
+                  ? `  GitHub Issues${a.watch?.length ? ` · ${a.watch.join(", ")}` : " · everything assigned to you"}   `
+                  : `  ${a.workspace ?? ""}${a.user ? ` · ${a.user}` : ""}   `}
+              </span>
               <span fg={conn === false ? C.red : conn ? C.green : C.dim}>
                 {conn === false ? "● not connected" : conn ? "● connected" : "● checking"}
               </span>
@@ -514,6 +520,11 @@ export function SettingsView(props: { cfg: Config; cursor: number; connected: Re
         <span fg={C.dim}>{"Notifications  "}</span>
         <span fg={props.cfg.notify === false ? C.dim : C.green}>{props.cfg.notify === false ? "off" : "on"}</span>
         <span fg={C.dim}>{"  when an agent needs you, a PR opens or work merges (N to switch)"}</span>
+      </text>
+      <text wrapMode="none" truncate>
+        <span fg={C.dim}>{"Updates        "}</span>
+        <span fg={props.cfg.auto_update === false ? C.dim : C.green}>{props.cfg.auto_update === false ? "check only" : "automatic"}</span>
+        <span fg={C.dim}>{"  auto_update in the config file (e); orbis update in a shell"}</span>
       </text>
     </box>
   );
@@ -743,6 +754,9 @@ export type Modal =
   | { kind: "handoff"; launch: Launch; index: number }
   | { kind: "confirm-orphan"; orphan: Orphan }
   | { kind: "edit-text"; account: string; field: "env" | "preamble" | "on_merge"; value: string }
+  | { kind: "search"; value: string; index: number }
+  | { kind: "preview"; issue: Issue }
+  | { kind: "doctor"; checks: Check[] | null }
   | { kind: "help" };
 
 const HELP: Array<[string, string]> = [
@@ -750,7 +764,9 @@ const HELP: Array<[string, string]> = [
   ["↑↓ j k", "move"],
   ["tab", "filter by account"],
   ["← →", "filter by project"],
-  ["/", "filter by text"],
+  ["/", "filter this view: id, title, description, labels, project, parent"],
+  ["ctrl+k", "search every issue in every workspace, and Linear or GitHub server-side"],
+  ["s", "cycle the status filter: all, started, todo, backlog, triage"],
   ["enter", "launch issue · Sessions: jump to its tab, or reopen a lost one"],
   ["b", "launch in the background"],
   ["G", "launch with a goal: a done condition the agent must prove"],
@@ -770,7 +786,7 @@ const HELP: Array<[string, string]> = [
   ["Jobs", "d remove a worktree left behind (same checks as wt-rm)"],
   ["r", "refresh"],
   ["Stats: t g", "time range · group by issue or project"],
-  ["Settings", "a add · R reconnect · x remove · g agent · f folders · p PR · l login · b before · m merged · N notifications"],
+  ["Settings", "a add · d doctor · R reconnect · x remove · g agent · f folders · p PR · l login · b before · m merged · N notifications"],
   ["q", "quit"],
 ];
 
@@ -822,7 +838,58 @@ const FIELD_HELP: Record<"env" | "preamble" | "on_merge", [string, string]> = {
   ],
 };
 
-export function ModalView({ modal, accounts, installed }: { modal: Modal; accounts: string[]; installed: string[] }) {
+export type SearchProps = { results: Issue[]; loading: boolean; launches: Record<string, Launch>; height: number; width: number };
+
+const STATUS_FG: Record<string, string> = { started: C.yellow, unstarted: C.muted, backlog: C.dim, triage: C.orange, completed: C.green, canceled: C.dim };
+const CHECK_FG: Record<string, string> = { ok: C.green, warn: C.orange, fail: C.red };
+
+function SearchPalette({ modal, search }: { modal: Extract<Modal, { kind: "search" }>; search: SearchProps }) {
+  const rows = Math.max(3, search.height - 6);
+  const start = Math.max(0, Math.min(modal.index - Math.floor(rows / 2), search.results.length - rows));
+  const shown = search.results.slice(start, start + rows);
+  const remote = search.results.filter((i) => i.remote).length;
+  // Columns that fit: the title takes what is left; parent, project and account drop out when narrow.
+  const w = search.width - 2;
+  const col = { id: 12, status: 13, parent: w >= 100 ? 12 : 0, project: w >= 90 ? 18 : 0, account: w >= 78 ? 12 : 0, mark: 8, title: 0 };
+  col.title = Math.max(16, w - col.id - col.status - col.parent - col.project - col.account - col.mark);
+  return (
+    <>
+      <Title>Search issues</Title>
+      <text fg={C.dim} wrapMode="word">
+        {`Every workspace, every status, sub-issues and parents${search.loading ? " · asking the servers…" : remote ? ` · ${remote} more from the servers (not assigned to you or not loaded)` : ""}`}
+      </text>
+      <box height={1} />
+      <Input value={modal.value} />
+      <box height={1} />
+      {!modal.value.trim() && <text fg={C.dim}>Type an id (PHA-86), words from the title or description, a label, a project or a parent.</text>}
+      {modal.value.trim() !== "" && !search.results.length && (
+        <text fg={C.dim}>{search.loading ? "Searching…" : "Nothing matches."}</text>
+      )}
+      {shown.map((i, n) => {
+        const sel = start + n === modal.index;
+        const launched = search.launches[keyOf(i.account, i.id)];
+        return (
+          <box key={`${i.account}:${i.id}`} backgroundColor={sel ? C.selBg : undefined}>
+            <text wrapMode="none" truncate>
+              <span fg={C.accent}>{sel ? "› " : "  "}</span>
+              <span fg={C.dim}>{cell(i.id, col.id)}</span>
+              <span fg={sel ? C.bright : C.text}>{cell(!col.parent && i.parentId ? `${i.title} · in ${i.parentId}` : i.title, col.title)}</span>
+              <span fg={STATUS_FG[i.statusType] ?? C.muted}>{cell(i.status, col.status)}</span>
+              <span fg={C.dim}>{cell(i.parentId ? `in ${i.parentId}` : "", col.parent)}</span>
+              <span fg={C.muted}>{cell(i.project ?? i.team, col.project)}</span>
+              <span fg={C.dim}>{cell(i.account, col.account)}</span>
+              <span fg={i.remote ? C.blue : C.green}>{i.remote ? "server" : launched && launched.phase !== "cleaned" ? "session" : ""}</span>
+            </text>
+          </box>
+        );
+      })}
+      <box height={1} />
+      <Sub>enter show it and launch from there · ↑↓ move · esc close</Sub>
+    </>
+  );
+}
+
+export function ModalView({ modal, accounts, installed, search }: { modal: Modal; accounts: string[]; installed: string[]; search: SearchProps }) {
   return (
     <box
       position="absolute"
@@ -840,6 +907,45 @@ export function ModalView({ modal, accounts, installed }: { modal: Modal; accoun
       flexDirection="column"
       zIndex={10}
     >
+      {modal.kind === "search" && <SearchPalette modal={modal} search={search} />}
+      {modal.kind === "preview" && (
+        <>
+          <Title>{`${modal.issue.id} ${modal.issue.title}`}</Title>
+          <text fg={C.dim} wrapMode="word">
+            {`${modal.issue.status} · ${modal.issue.project ?? modal.issue.team} · ${modal.issue.account}${modal.issue.assignee ? ` · assigned to ${modal.issue.assignee}` : " · unassigned"}${modal.issue.parentId ? ` · sub-issue of ${modal.issue.parentId}` : ""}`}
+          </text>
+          <box height={1} />
+          <text fg={C.muted} wrapMode="word">
+            {plainText(modal.issue.description).slice(0, 600) || "(no description)"}
+          </text>
+          <box height={1} />
+          <text fg={C.dim} wrapMode="word">
+            Not in your lists: it is not assigned to you, or it is done. enter launch · b background · o open in the browser · esc close
+          </text>
+        </>
+      )}
+      {modal.kind === "doctor" && (
+        <>
+          <Title>Doctor</Title>
+          <text fg={C.dim} wrapMode="word">Same checks as orbis doctor in a shell. r run again · any other key closes</text>
+          <box height={1} />
+          {!modal.checks && <text fg={C.dim}>Running checks…</text>}
+          {modal.checks?.map((c) => (
+            <box key={c.name} flexDirection="column">
+              <text wrapMode="none" truncate>
+                <span fg={CHECK_FG[c.status]}>{cell(c.status, 6)}</span>
+                <span fg={C.bright}>{cell(c.name, 20)}</span>
+                <span fg={C.text}>{c.detail}</span>
+              </text>
+              {c.fix && c.status !== "ok" && (
+                <box paddingLeft={26}>
+                  <text fg={C.dim} wrapMode="word">{`fix: ${c.fix}`}</text>
+                </box>
+              )}
+            </box>
+          ))}
+        </>
+      )}
       {modal.kind === "help" && (
         <>
           <Title>Keys</Title>

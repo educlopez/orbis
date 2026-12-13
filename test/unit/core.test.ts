@@ -77,7 +77,7 @@ describe("config", () => {
   test("missing file means no accounts, so the first-run wizard opens", async () => {
     process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "orbis-cfg-"));
     const { loadConfig } = await import(`../../src/config.ts?empty=${Date.now()}`);
-    expect(await loadConfig()).toEqual({ notify: true, accounts: {} });
+    expect(await loadConfig()).toEqual({ notify: true, auto_update: true, accounts: {} });
   });
   test("old pr_flow configs become a PR instruction", async () => {
     const dir = mkdtempSync(join(tmpdir(), "orbis-cfg-"));

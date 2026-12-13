@@ -19,6 +19,12 @@ export type Issue = {
   parentId: string | null;
   assignee: string | null;
   updatedAt: string;
+  /** Where the issue lives; missing means Linear. */
+  provider?: "linear" | "github";
+  /** GitHub only: owner/repo the issue belongs to. */
+  repo?: string;
+  /** Found by a server-side search, not in the lists loaded for the user. */
+  remote?: boolean;
 };
 
 /** Fields asked of list_issues: the defaults plus the parent. */
@@ -135,6 +141,17 @@ export async function issueChildren(account: string, id: string): Promise<Issue[
     fields: FIELDS,
   });
   return res.issues.map((r) => toIssue(account, r));
+}
+
+/** Server-side keyword search in one workspace, whoever the issues are assigned to. */
+export async function searchIssues(account: string, query: string, limit = 25): Promise<Issue[]> {
+  const res = await callTool<{ issues: RawIssue[] }>(await linear(account), "list_issues", {
+    query,
+    limit,
+    orderBy: "updatedAt",
+    fields: FIELDS,
+  });
+  return (res.issues ?? []).map((r) => toIssue(account, r));
 }
 
 /** Full description of one issue (list results are truncated). */

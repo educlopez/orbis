@@ -2,7 +2,7 @@
 
 > **Alpha.** orbis is used daily by its author on macOS, and the parts listed under [Status](#status) have not been tried with real accounts yet. Config and state formats may still change between versions.
 
-A command center for coding agents, driven by your Linear issues. Pick an issue and orbis:
+A command center for coding agents, driven by your Linear issues or GitHub Issues. Pick an issue and orbis:
 
 1. creates a git worktree and branch for it,
 2. opens a Rex tab named after the issue, inside a session named after the project, with your agent on the left and a shell on the right,
@@ -17,6 +17,9 @@ Around that loop:
 - **One login per workspace**: each workspace can start its agent with its own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, so personal and client work use different accounts.
 - **Goal mode** (`G`), **local tasks** with no Linear issue (`L`), and a **dev server** per issue on a free port (`D`).
 - **Jobs** (`9`): worktrees and empty folders no session owns, and your scheduled jobs (Codex automations and launchd), read only.
+- **Search** (`ctrl+k`): every issue in every workspace and status, sub-issues and parents included, plus a server-side search for issues not assigned to you.
+- **Updates** like Claude Code: on start orbis checks for a new release and, when installed with Homebrew, upgrades itself in the background.
+- **Doctor** (`orbis doctor`, or `d` in Settings): checks logins, Rex, git, gh, agents, repo paths, leftover worktrees, notifications, the version and macOS, each with a one-line fix.
 
 ## Status
 
@@ -74,12 +77,28 @@ Bump `version` in `package.json`, merge, then push a matching tag (`git tag v0.2
 
 Run `orbis` inside Rex. The first time, it walks you through:
 
-1. **Connect**: your browser opens Linear's login, where you pick a workspace and approve orbis. No API key needed, and it works in workspaces where personal API keys are turned off.
+1. **Connect**: pick where your issues live.
+   - **Linear**: your browser opens Linear's login, where you pick a workspace and approve orbis. No API key needed, and it works in workspaces where personal API keys are turned off.
+   - **GitHub Issues**: orbis uses the `gh` CLI and its login. Name the repos (`owner/repo`) or owners to watch, or leave it empty for every issue assigned to you.
+   - **I use something else** (Jira, Asana, Notion, Trello, ClickUp, Shortcut, Plane, GitLab, Height, other): opens a prefilled integration request on [orbis-releases](https://github.com/educlopez/orbis-releases/issues) for you to submit or vote on. orbis sends nothing by itself. Meanwhile, local tasks (`L`) run an agent on any repo with no tracker.
 2. **Repos**: the folders where your repos live. When an issue's project has no repo yet, orbis asks once which one it is and remembers.
 3. **Agent**: which CLI works on the issues.
 4. **Pull requests**: what the agent does when the work is ready: open a PR for you to review, open it and merge when the checks pass, only commit, or your own instruction.
 
-Add more workspaces any time in **7 Settings** with `a`. Each one has its own agent, folders and PR instruction.
+Add more workspaces any time in **7 Settings** with `a`: Linear, GitHub Issues, or a request for another tool. Each one has its own agent, folders and PR instruction.
+
+## Providers
+
+| | Linear | GitHub Issues |
+| --- | --- | --- |
+| Login | OAuth in the browser, kept in the Keychain | `gh auth login` |
+| Issues listed | assigned to you: started, todo, triage, backlog | open and assigned to you in the watched repos or owners |
+| Issue id | `ACME-123` | `repo#123` |
+| Branch | Linear's branch name | `issue-123-short-title` |
+| On launch | moves the issue to In Progress | nothing changes on GitHub |
+| On merge | Linear's GitHub integration closes it, when set up | the agent writes `Fixes #123` in the PR body, so GitHub closes it |
+
+Sessions, PRs, the wrap-up and cleanup work the same for both. GitHub issues show without sub-issues, and new issues (`n`) and Inbox drafts are created in Linear only.
 
 ## Keys
 
@@ -97,7 +116,9 @@ Add more workspaces any time in **7 Settings** with `a`. Each one has its own ag
 | `F` | Only sub-issues |
 | `S` | Open a shell split in the issue's tab |
 | `z` | Pause the agent (sends Esc) · `z` again resumes it |
-| `tab` / `← →` / `/` | Filter by workspace / project / text |
+| `ctrl+k` | Search every issue: id, title, description, labels, project and parent, accents and case ignored. `enter` shows it in its view (expanding its parent) |
+| `tab` / `← →` / `/` | Filter by workspace / project / text (the text filter also matches the description and the parent) |
+| `s` | Cycle the status filter: all, started, todo, backlog, triage |
 | `i` | Show or hide the details pane |
 | `o` / `O` | Open the issue / the PR in the browser |
 | `c` / `C` | Clean up a session (`C` skips the safety checks) |
@@ -111,7 +132,7 @@ In Inbox: `a` paste a source, `enter` open the update or create the draft in Lin
 
 In Jobs: `d` removes a worktree left behind, only when it has nothing uncommitted or unpushed (the `wt-rm` rules), or an empty folder.
 
-In Settings: `a` add workspace, `R` log in again, `x` remove, `g` agent, `f` repo folders, `p` PR instruction, `l` agent login (env), `b` text added before every launch prompt, `m` instruction sent when a PR merges, `N` notifications on or off, `e` open the config file.
+In Settings: `a` add workspace, `d` doctor, `R` log in again, `x` remove, `g` agent, `f` repo folders, `p` PR instruction, `l` agent login (env), `b` text added before every launch prompt, `m` instruction sent when a PR merges, `N` notifications on or off, `e` open the config file.
 
 ## Per-workspace settings
 
@@ -129,6 +150,32 @@ goal = "Write the tests that prove this issue is done, then make them pass."
 
 `on_merge`: orbis sends it when the PR merges, waits until the agent goes idle (at most 30 minutes), then cleans up.
 
+A GitHub Issues workspace:
+
+```toml
+[accounts.github]
+kind = "github"
+watch = ["acme/web", "acme/api", "globex"]   # owner/repo or owner; empty = every issue assigned to you
+agent = "claude"
+roots = ["~/code"]
+```
+
+Top-level keys:
+
+```toml
+notify = true        # macOS notifications
+auto_update = true   # Homebrew installs upgrade themselves in the background; false only shows a banner
+```
+
+## Updates
+
+On start, orbis asks GitHub for the latest release of `educlopez/orbis-releases` (no login, 3-second timeout, cached for 6 hours in the state folder) and never waits for the answer. When a newer version is out:
+
+- installed with Homebrew: it runs `brew upgrade --cask orbis` in the background and shows "Updated to vX, restart orbis to use it",
+- otherwise, or with `auto_update = false`: a banner with the command to run.
+
+It never checks when run from source (`bun src/cli.ts`, `bun link`), in demo mode (`ORBIS_DEMO=1`) or with `ORBIS_NO_UPDATE=1`. `orbis update` checks and upgrades right away.
+
 ## Notifications
 
 orbis sends a macOS notification when an agent is waiting for you, when a PR opens or its checks fail, when a tab is lost, when work merges and is cleaned up, and for new Linear notifications. Switch them off in Settings with `N`.
@@ -138,6 +185,7 @@ orbis sends a macOS notification when an agent is waiting for you, when a PR ope
 - Config: `~/.config/orbis/config.toml`
 - State and event log: `~/.local/state/orbis/`
 - Linear logins: macOS Keychain, service `orbis-linear-oauth`, one item per workspace
+- Update check cache: `~/.local/state/orbis/update.json`
 
 Cleanup is safe by default: orbis only removes a worktree that has no uncommitted changes and whose commits are pushed. Otherwise the session shows `cleanup blocked` with the reason.
 
@@ -151,6 +199,8 @@ orbis accounts             # list workspaces and whether they are connected
 orbis ls [name]            # issues assigned to you
 orbis launch <name> <ID>   # launch one issue without the interface
 orbis sync                 # check PRs and clean up merged work once
+orbis doctor [--json]      # check the setup; exits 1 when a check fails
+orbis update [--check]     # check for a new release and upgrade (Homebrew), or only check
 ```
 
 ## Development
@@ -163,4 +213,4 @@ bun run test:e2e      # against real git and Rex with a fake agent and a fake gh
                       # PR checks, dev server and worktrees left behind
 ```
 
-`ORBIS_TEST_LOGIN=1` runs the setup wizard with a fake Linear login, and `ORBIS_NO_NOTIFY=1` turns notifications off.
+`ORBIS_TEST_LOGIN=1` runs the setup wizard with a fake Linear or GitHub login, `ORBIS_NO_NOTIFY=1` turns notifications off, and `ORBIS_NO_UPDATE=1` skips the update check.

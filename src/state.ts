@@ -44,6 +44,8 @@ export type Launch = {
   goal?: boolean;
   /** No Linear issue behind it: a quick local task. */
   local?: boolean;
+  /** The issue is a GitHub issue (the id is repo#123), not a Linear one. */
+  provider?: "github";
   /** Dev server port started from orbis in the shell pane. */
   devPort?: number;
   /** When the on-merge instruction was sent to the agent. */
