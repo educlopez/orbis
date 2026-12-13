@@ -1,5 +1,7 @@
 # orbis
 
+> **Alpha.** orbis is used daily by its author on macOS, and the parts listed under [Status](#status) have not been tried with real accounts yet. Config and state formats may still change between versions.
+
 A command center for coding agents, driven by your Linear issues. Pick an issue and orbis:
 
 1. creates a git worktree and branch for it,
@@ -15,6 +17,28 @@ Around that loop:
 - **One login per workspace**: each workspace can start its agent with its own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, so personal and client work use different accounts.
 - **Goal mode** (`G`), **local tasks** with no Linear issue (`L`), and a **dev server** per issue on a free port (`D`).
 - **Jobs** (`9`): worktrees and empty folders no session owns, and your scheduled jobs (Codex automations and launchd), read only.
+
+## Status
+
+**Tested with real accounts:** connecting two Linear workspaces by OAuth, the issue list, launching Claude Code on a real issue, PR detection, the Inbox's Linear notifications, the Jobs view, and the interface at 80 and 160 columns.
+
+**Covered only by the end-to-end suites** (real git and Rex, a fake agent and a fake `gh`): wrap-up on merge, handoff, lost-tab resume, local tasks, dev server, removing worktrees left behind.
+
+**Not tried yet:**
+
+- Pausing (`z`) a real Claude Code or Codex session, and resuming it
+- The "needs you" notification when a real agent waits for input
+- Adding a workspace or logging in again (`R`) from the interface
+- An Inbox intake run on a real Slack thread, Granola meeting or video
+- Handing work between two real agents (`H`)
+- A second Claude Code login through `CLAUDE_CONFIG_DIR`
+- `on_merge` on a real merged PR
+
+## Roadmap
+
+- Install with Homebrew: a single compiled binary (`bun build --compile`) per macOS architecture, published on each tag
+- Linux and Windows: Linear logins through the system's secret store, notifications and links without `osascript` and `open`, and dev-server ports without `lsof`
+- Agent status: confirm which agents besides Claude Code report working and waiting to Rex, and add token stats for Cursor Agent and opencode
 
 ## Requirements
 
