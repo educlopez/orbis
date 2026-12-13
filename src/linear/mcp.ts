@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { DEMO, demoLinear } from "../demo.ts";
 import { KeychainOAuthProvider, moveCredentials, deleteCredentials, waitForAuthCode } from "./oauth.ts";
 
 export const LINEAR_MCP_URL = new URL("https://mcp.linear.app/mcp");
@@ -30,6 +31,7 @@ export type ConnectOptions = {
  * login throws NotConnectedError instead of opening anything.
  */
 export async function connectLinear(account: string, opts: ConnectOptions = {}): Promise<Client> {
+  if (DEMO) return { demoAccount: account, close: async () => {} } as unknown as Client;
   const interactive = opts.interactive ?? true;
   const provider = new KeychainOAuthProvider(account, (url) => {
     if (!interactive) return;
@@ -93,6 +95,7 @@ export async function callTool<T = unknown>(
   name: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
+  if (DEMO) return demoLinear((client as unknown as { demoAccount: string }).demoAccount, name, args) as T;
   const res = await client.callTool({ name, arguments: args });
   const content = res.content as Array<{ type: string; text?: string }>;
   const text = content.find((c) => c.type === "text")?.text ?? "";

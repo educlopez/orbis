@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { DEMO, demoGit } from "./demo.ts";
 import { must, run } from "./sh.ts";
 
 /** Main worktree of the repo that contains dir. */
 export async function mainWorktree(dir: string): Promise<string> {
+  if (DEMO) return dir;
   const out = await must(["git", "-C", dir, "worktree", "list", "--porcelain"]);
   const first = out.split("\n").find((l) => l.startsWith("worktree "));
   if (!first) throw new Error(`orbis: ${dir} is not a git repository`);
@@ -29,6 +31,7 @@ async function defaultBranch(main: string): Promise<string> {
  * remote default branch after a fetch, so they never inherit local WIP.
  */
 export async function ensureWorktree(repo: string, branch: string): Promise<string> {
+  if (DEMO) return demoGit.ensureWorktree(repo, branch);
   const main = await mainWorktree(repo);
   const dir = worktreePath(main, branch);
   if (existsSync(dir)) return dir;
@@ -50,6 +53,7 @@ export type RemovalCheck = { ok: true } | { ok: false; reason: string };
 
 /** Same rules as `wt-rm`: no uncommitted changes, and nothing left unpushed. */
 export async function canRemoveWorktree(dir: string): Promise<RemovalCheck> {
+  if (DEMO) return demoGit.canRemove(dir);
   if (!existsSync(dir)) return { ok: true };
   const status = await must(["git", "-C", dir, "status", "--porcelain"]);
   if (status) return { ok: false, reason: `uncommitted changes:\n${status}` };
@@ -62,6 +66,7 @@ export async function canRemoveWorktree(dir: string): Promise<RemovalCheck> {
 
 /** Remove a worktree and its local branch. Call canRemoveWorktree first. */
 export async function removeWorktree(repo: string, dir: string, branch: string): Promise<void> {
+  if (DEMO) return;
   const main = await mainWorktree(repo);
   if (existsSync(dir)) await must(["git", "-C", main, "worktree", "remove", dir]);
   await run(["git", "-C", main, "worktree", "prune"]);

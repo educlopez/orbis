@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse, stringify } from "smol-toml";
+import { DEMO, demoConfig } from "./demo.ts";
 import { expandHome } from "./sh.ts";
 
 export type AccountConfig = {
@@ -81,6 +82,7 @@ export function suggestRoots(): string[] {
 export const isGithub = (acc: AccountConfig | undefined) => acc?.kind === "github";
 
 export async function loadConfig(): Promise<Config> {
+  if (DEMO) return demoConfig();
   const file = Bun.file(CONFIG_PATH);
   if (!(await file.exists())) return { notify: true, auto_update: true, accounts: {} };
   const raw = parse(await file.text()) as unknown as { accounts?: Record<string, AccountConfig & { pr_flow?: string }> };
@@ -101,6 +103,7 @@ export async function loadConfig(): Promise<Config> {
 }
 
 export async function saveConfig(cfg: Config): Promise<void> {
+  if (DEMO) return;
   await mkdir(dirname(CONFIG_PATH), { recursive: true });
   const header =
     "# orbis config. Each account is a Linear workspace or, with kind = \"github\", GitHub Issues; add or remove them in orbis (7 Settings).\n" +

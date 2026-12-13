@@ -1,4 +1,5 @@
 import { secrets } from "bun";
+import { DEMO } from "../demo.ts";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type {
   OAuthClientInformationMixed,
@@ -96,16 +97,19 @@ export class KeychainOAuthProvider implements OAuthClientProvider {
 }
 
 export async function hasCredentials(account: string): Promise<boolean> {
+  if (DEMO) return true;
   const raw = await secrets.get({ service: SERVICE, name: account });
   return !!raw && !!(JSON.parse(raw) as Stored).tokens;
 }
 
 export async function deleteCredentials(account: string): Promise<void> {
+  if (DEMO) return;
   await secrets.delete({ service: SERVICE, name: account });
 }
 
 /** Re-key one account's Keychain item, e.g. from a temporary name to its final one. */
 export async function moveCredentials(from: string, to: string): Promise<void> {
+  if (DEMO) return;
   if (from === to) return;
   const raw = await secrets.get({ service: SERVICE, name: from });
   if (!raw) throw new Error(`orbis: no credentials saved for ${from}`);

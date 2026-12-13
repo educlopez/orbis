@@ -1,6 +1,7 @@
 import { appendFile, mkdir, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DEMO, demoState } from "./demo.ts";
 import type { PullRequest } from "./gh.ts";
 
 export const STATE_DIR = join(
@@ -76,12 +77,14 @@ export type OrbisEvent = { at: string; kind: EventKind; key: string; detail?: st
 export const keyOf = (account: string, issueId: string) => `${account}:${issueId}`;
 
 export async function loadState(): Promise<State> {
+  if (DEMO) return demoState.load();
   const f = Bun.file(STATE_FILE);
   if (!(await f.exists())) return { launches: {} };
   return JSON.parse(await f.text()) as State;
 }
 
 export async function saveState(state: State): Promise<void> {
+  if (DEMO) return demoState.save(state);
   await mkdir(STATE_DIR, { recursive: true });
   const tmp = `${STATE_FILE}.tmp`;
   await Bun.write(tmp, JSON.stringify(state, null, 2));
@@ -89,12 +92,14 @@ export async function saveState(state: State): Promise<void> {
 }
 
 export async function logEvent(kind: EventKind, key: string, detail?: string): Promise<void> {
-  await mkdir(STATE_DIR, { recursive: true });
   const ev: OrbisEvent = { at: new Date().toISOString(), kind, key, ...(detail ? { detail } : {}) };
+  if (DEMO) return demoState.log(ev);
+  await mkdir(STATE_DIR, { recursive: true });
   await appendFile(EVENTS_FILE, JSON.stringify(ev) + "\n");
 }
 
 export async function readEvents(): Promise<OrbisEvent[]> {
+  if (DEMO) return demoState.events();
   const f = Bun.file(EVENTS_FILE);
   if (!(await f.exists())) return [];
   return (await f.text())
