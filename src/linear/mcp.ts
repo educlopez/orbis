@@ -37,7 +37,7 @@ export async function connectLinear(account: string, opts: ConnectOptions = {}):
     openInBrowser(url);
   });
   const make = () => new StreamableHTTPClientTransport(LINEAR_MCP_URL, { authProvider: provider });
-  const client = new Client({ name: "orbis", version: "0.1.0" });
+  const client = new Client({ name: "orbis", version: "0.2.0" });
 
   let transport = make();
   try {

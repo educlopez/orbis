@@ -47,7 +47,7 @@ jobs:
         run: |
           [ -n "$GH_TOKEN" ] || { echo "HOMEBREW_TAP_TOKEN is empty"; exit 1; }
           gh release create "$GITHUB_REF_NAME" dist/* -R educlopez/orbis-releases \
-            --title "$GITHUB_REF_NAME" --notes "orbis $VERSION. Install: brew install --cask educlopez/tap/orbis" --prerelease
+            --title "$GITHUB_REF_NAME" --notes "orbis $VERSION. Install: brew install --cask educlopez/tap/orbis" --latest
 
       - name: Update the Homebrew cask
         env:
