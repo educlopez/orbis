@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmdirSync, statSync } from "node
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { DEMO, demoJobs, demoOrphans } from "./demo.ts";
 import { prForBranch, type PullRequest } from "./gh.ts";
 import { expandHome, run } from "./sh.ts";
 
@@ -121,6 +122,7 @@ async function launchdJobs(): Promise<Job[]> {
 
 /** Codex automations and the user's launchd jobs. Claude Code and Grok schedules are not read. */
 export async function listJobs(): Promise<Job[]> {
+  if (DEMO) return demoJobs();
   const [c, l] = [codexJobs(), await launchdJobs()];
   return [...c, ...l].sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
 }
@@ -186,6 +188,7 @@ function worktreeParents(roots: string[]): string[] {
 }
 
 export async function findOrphans(roots: string[], owned: Set<string>): Promise<Orphan[]> {
+  if (DEMO) return demoOrphans();
   const out: Orphan[] = [];
   for (const parent of worktreeParents(roots)) {
     for (const name of readdirSync(parent)) {

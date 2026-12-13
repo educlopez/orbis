@@ -11,6 +11,7 @@ import { startDevServer, waitForPort } from "../dev.ts";
 import { listBatches, markDraft, openDrafts, startIntake, type Batch } from "../inbox.ts";
 import { findOrphans, listJobs, removeEmptyTree, type Job, type Orphan } from "../jobs.ts";
 import { cleanupLaunch, launchIssue, localTask, resumeLaunch, syncLaunch } from "../launch.ts";
+import { DEMO } from "../demo.ts";
 import { connectAccount, forgetClient, issueChildren, issueDetail, whoami, type Issue } from "../linear/issues.ts";
 import { markRead, unreadUpdates, type Update } from "../linear/updates.ts";
 import { canRemoveWorktree, mainWorktree, removeWorktree } from "../git.ts";
@@ -46,7 +47,7 @@ const VIEWS = ["Issues", "Backlog", "Sessions", "Today", "Log", "Stats", "Settin
 type View = (typeof VIEWS)[number];
 
 /** Poll PRs and agent status this often. */
-const SYNC_MS = 20_000;
+const SYNC_MS = DEMO ? 1_000 : 20_000;
 /** Poll Linear notifications this often. */
 const UPDATES_MS = 120_000;
 /** Show the details pane by default from this width up. */

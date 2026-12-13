@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agentHome, readHead } from "./agents.ts";
+import { DEMO, demoUsage } from "./demo.ts";
 import type { Launch } from "./state.ts";
 
 export type Usage = { tokens: number; activeMs: number };
@@ -137,6 +138,7 @@ async function fileUsage(file: string, read: (f: string) => Promise<Usage>): Pro
  * transcripts. Supported: Claude Code, Codex and Grok. Others return null.
  */
 export async function launchUsage(l: Launch): Promise<Usage | null> {
+  if (DEMO) return demoUsage(l);
   const env = l.env ?? {};
   const files =
     l.agent === "claude" ? claudeFiles(l.worktree, env).map((f) => [f, claudeUsage] as const)

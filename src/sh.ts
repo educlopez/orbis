@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { DEMO } from "./demo.ts";
 
 export type RunResult = { ok: boolean; code: number; stdout: string; stderr: string };
 
@@ -7,6 +8,8 @@ export async function run(
   cmd: string[],
   opts: { cwd?: string; timeoutMs?: number } = {},
 ): Promise<RunResult> {
+  // Safety net: the demo never starts another program (git, gh, rex, open, osascript).
+  if (DEMO) return { ok: false, code: 1, stdout: "", stderr: `demo mode: ${cmd[0]} not run` };
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
     // Explicit, so PATH or HOME changed at runtime (tests) reach the child.

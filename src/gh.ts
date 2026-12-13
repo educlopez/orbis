@@ -1,3 +1,4 @@
+import { DEMO, demoGh } from "./demo.ts";
 import { run } from "./sh.ts";
 
 export type PullRequest = {
@@ -15,6 +16,7 @@ export type PullRequest = {
 
 /** Most recent PR whose head is this branch, in any state. */
 export async function prForBranch(repoDir: string, branch: string): Promise<PullRequest | null> {
+  if (DEMO) return demoGh.prForBranch(branch);
   const r = await run(
     ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
       "--json", "number,url,state,isDraft,title"],
@@ -37,6 +39,7 @@ type Check = { conclusion?: string | null; status?: string | null; state?: strin
 
 /** Checks and review decision of an open PR. */
 export async function prReview(repoDir: string, number: number): Promise<PrReview | null> {
+  if (DEMO) return demoGh.prReview(number);
   const r = await run(["gh", "pr", "view", String(number), "--json", "statusCheckRollup,reviewDecision,body"], {
     cwd: repoDir,
     timeoutMs: 30_000,

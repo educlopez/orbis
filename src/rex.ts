@@ -1,3 +1,4 @@
+import { DEMO, demoRex } from "./demo.ts";
 import { must, run } from "./sh.ts";
 
 const TERMINAL = "com.superlogical.terminal";
@@ -5,6 +6,7 @@ const TERMINAL = "com.superlogical.terminal";
 type Session = { session_id: string; label: string };
 
 export async function listSessions(): Promise<Session[]> {
+  if (DEMO) return demoRex.sessions();
   const out = JSON.parse(await must(["rex", "ls", "--json"])) as { sessions: Session[] | null };
   return out.sessions ?? [];
 }
@@ -19,6 +21,7 @@ export async function ensureSession(
   cwd: string,
   knownId?: string,
 ): Promise<{ id: string; created: boolean; firstBlock?: string }> {
+  if (DEMO) return demoRex.ensureSession(label);
   const sessions = await listSessions();
   const byId = knownId ? sessions.find((s) => s.session_id === knownId) : undefined;
   if (byId) {
@@ -49,6 +52,7 @@ export async function openIssueTab(opts: {
   /** Environment for the agent, e.g. CLAUDE_CONFIG_DIR. Paths only: Rex saves it with the tab. */
   env?: Record<string, string>;
 }): Promise<IssueTab> {
+  if (DEMO) return demoRex.openIssueTab(opts.sessionId, opts.cwd);
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
   const win = JSON.parse(
     await must([
@@ -70,6 +74,7 @@ export async function openIssueTab(opts: {
 
 /** Program status the agent reports to Rex (OSC 7501), newest record. */
 export async function agentStatus(sessionId: string, block: string): Promise<string | null> {
+  if (DEMO) return demoRex.agentStatus(block);
   const r = await run(["rex", "block", "call", "-s", sessionId, "-b", block, "program_status"]);
   if (!r.ok) return r.stderr.includes("not found") ? "gone" : null;
   const recs = (JSON.parse(r.stdout || "{}").records ?? []) as { state: string; updated_at: string }[];
@@ -80,6 +85,7 @@ export async function agentStatus(sessionId: string, block: string): Promise<str
 
 /** Open a URL or run a command in a split next to a block, then zoom it. */
 export async function openSplitZoomed(sessionId: string, anchor: string, cmd: string[]): Promise<string> {
+  if (DEMO) return `pr-${anchor}`;
   const split = JSON.parse(
     await must([
       "rex", "split", "-s", sessionId, "-b", anchor, "--split", "below", "--keep-open", "--json",
@@ -93,6 +99,7 @@ export async function openSplitZoomed(sessionId: string, anchor: string, cmd: st
 
 /** Open a shell split below a block, in a folder, and focus it. */
 export async function splitShell(sessionId: string, anchor: string, cwd: string): Promise<string> {
+  if (DEMO) return `sh-${anchor}`;
   const split = JSON.parse(
     await must(["rex", "split", "-s", sessionId, "-b", anchor, "--split", "below", "--cwd", cwd, "--json"]),
   ) as { block_id?: string; block_ids?: string[] };
@@ -101,24 +108,29 @@ export async function splitShell(sessionId: string, anchor: string, cwd: string)
 
 /** Press a key in a block, e.g. "escape" or "enter". */
 export async function sendKey(sessionId: string, block: string, key: string): Promise<void> {
+  if (DEMO) return;
   await must(["rex", "send-key", "-s", sessionId, "-b", block, key]);
 }
 
 /** Type text into a block, then press enter. */
 export async function sendLine(sessionId: string, block: string, text: string): Promise<void> {
+  if (DEMO) return;
   await must(["rex", "send", "-s", sessionId, "-b", block, text]);
   await sendKey(sessionId, block, "enter");
 }
 
 export async function closeWindow(sessionId: string, windowId: string): Promise<void> {
+  if (DEMO) return demoRex.closeWindow(windowId);
   await run(["rex", "window", "close", "-s", sessionId, windowId]);
 }
 
 export async function focusWindow(sessionId: string, windowId: string): Promise<void> {
+  if (DEMO) return;
   await run(["rex", "window", "focus", "-s", sessionId, windowId]);
 }
 
 export async function windowExists(sessionId: string, windowId: string): Promise<boolean> {
+  if (DEMO) return demoRex.windowExists(windowId);
   const r = await run(["rex", "window", "ls", "-s", sessionId, "--json"]);
   return r.ok && r.stdout.includes(windowId);
 }

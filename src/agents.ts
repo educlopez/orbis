@@ -1,5 +1,6 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { DEMO } from "./demo.ts";
 import { expandHome, home } from "./sh.ts";
 
 /**
@@ -33,6 +34,7 @@ export const AGENTS: Record<
 
 /** Agents from the table that are installed on this machine. */
 export function installedAgents(): string[] {
+  if (DEMO) return ["claude", "codex"];
   return Object.keys(AGENTS).filter((a) => Bun.which(a));
 }
 

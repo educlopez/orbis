@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { agentCommand } from "./agents.ts";
 import type { AccountConfig } from "./config.ts";
+import { DEMO } from "./demo.ts";
 import { agentEnv } from "./launch.ts";
 import * as rex from "./rex.ts";
 import { STATE_DIR, type State } from "./state.ts";
@@ -70,6 +71,7 @@ export async function startIntake(opts: {
   source: string;
   focus: boolean;
 }): Promise<string> {
+  if (DEMO) throw new Error("Pasting a source is off in the demo");
   const id = `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}-${Math.random().toString(36).slice(2, 6)}`;
   const dir = join(INBOX_DIR, id);
   await mkdir(dir, { recursive: true });
@@ -95,6 +97,7 @@ export async function startIntake(opts: {
 
 /** All batches, newest first. A batch is pending until its drafts.json exists and parses. */
 export async function listBatches(): Promise<Batch[]> {
+  if (DEMO) return [];
   if (!existsSync(INBOX_DIR)) return [];
   const out: Batch[] = [];
   for (const id of readdirSync(INBOX_DIR)) {
@@ -119,6 +122,7 @@ export async function listBatches(): Promise<Batch[]> {
 
 /** Record what happened to a draft (created as an issue, or dropped). */
 export async function markDraft(batch: Batch, index: number, patch: Pick<Draft, "created" | "dropped">): Promise<void> {
+  if (DEMO) return;
   const file = join(batch.dir, "drafts.json");
   const data = (await Bun.file(file).json()) as { summary?: string; drafts: Draft[] };
   data.drafts[index] = { ...data.drafts[index]!, ...patch };
