@@ -11,17 +11,17 @@ cask "orbis" do
   on_arm do
     sha256 "${arm}"
 
-    url "https://github.com/educlopez/orbis/releases/download/v#{version}/orbis_#{version}_darwin_arm64.tar.gz"
+    url "https://github.com/educlopez/orbis-releases/releases/download/v#{version}/orbis_#{version}_darwin_arm64.tar.gz"
   end
   on_intel do
     sha256 "${intel}"
 
-    url "https://github.com/educlopez/orbis/releases/download/v#{version}/orbis_#{version}_darwin_x64.tar.gz"
+    url "https://github.com/educlopez/orbis-releases/releases/download/v#{version}/orbis_#{version}_darwin_x64.tar.gz"
   end
 
   name "orbis"
   desc "Command center for coding agents, driven by Linear issues, on Rex"
-  homepage "https://github.com/educlopez/orbis"
+  homepage "https://github.com/educlopez/orbis-releases"
 
   livecheck do
     skip "Updated by the release workflow"

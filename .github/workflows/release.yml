@@ -39,16 +39,20 @@ jobs:
           [ "$(build/arm64/orbis --version)" = "$VERSION" ]
           (cd dist && shasum -a 256 *.tar.gz > checksums.txt && cat checksums.txt)
 
+      # The source stays private: binaries go to the public orbis-releases repo,
+      # which is where the cask downloads them from.
       - name: GitHub release
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --prerelease
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "HOMEBREW_TAP_TOKEN is empty"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" dist/* -R educlopez/orbis-releases \
+            --title "$GITHUB_REF_NAME" --notes "orbis $VERSION. Install: brew install --cask educlopez/tap/orbis" --prerelease
 
       - name: Update the Homebrew cask
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          [ -n "$TAP_TOKEN" ] || { echo "HOMEBREW_TAP_TOKEN is empty"; exit 1; }
           arm=$(awk '/darwin_arm64/ {print $1}' dist/checksums.txt)
           intel=$(awk '/darwin_x64/ {print $1}' dist/checksums.txt)
           git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/educlopez/homebrew-tap.git" tap
