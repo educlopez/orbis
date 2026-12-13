@@ -7,6 +7,7 @@ import { accountNameFor, callTool, connectNewAccount, type WhoAmI } from "./line
 import { hasCredentials } from "./linear/oauth.ts";
 import { expandHome } from "./sh.ts";
 import { keyOf, loadState, saveState } from "./state.ts";
+import pkg from "../package.json" with { type: "json" };
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (name: string) => rest.includes(`--${name}`);
@@ -16,6 +17,7 @@ const opt = (name: string) => {
 };
 
 async function main() {
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") return console.log(pkg.version);
   const cfg = await loadConfig();
   switch (cmd) {
     case undefined:
@@ -104,7 +106,7 @@ async function main() {
       console.log(CONFIG_PATH);
       return;
     default:
-      console.log("usage: orbis [ui|auth [name]|accounts|ls|launch|sync|cleanup|config]");
+      console.log("usage: orbis [ui|auth [name]|accounts|ls|launch|sync|cleanup|config|--version]");
   }
 }
 

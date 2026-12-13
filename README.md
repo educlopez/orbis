@@ -36,25 +36,39 @@ Around that loop:
 
 ## Roadmap
 
-- Install with Homebrew: a single compiled binary (`bun build --compile`) per macOS architecture, published on each tag
+- Signed and notarized binary, so the Keychain stops asking after each upgrade
 - Linux and Windows: Linear logins through the system's secret store, notifications and links without `osascript` and `open`, and dev-server ports without `lsof`
 - Agent status: confirm which agents besides Claude Code report working and waiting to Rex, and add token stats for Cursor Agent and opencode
 
 ## Requirements
 
 - macOS (orbis keeps Linear logins in the Keychain and opens links with `open`)
-- [Bun](https://bun.sh)
+- [Bun](https://bun.sh), only to run from source
 - Rex (by Superlogical), with its server running
 - `git` and the GitHub CLI `gh`, logged in
 - At least one agent CLI on your PATH: Claude Code (`claude`), Codex (`codex`), Grok (`grok`), Cursor Agent (`cursor-agent`) or opencode (`opencode`)
 
 ## Install
 
+With Homebrew (macOS, Apple silicon or Intel):
+
 ```sh
-git clone <this repo> orbis && cd orbis
+brew install --cask educlopez/tap/orbis
+```
+
+The binary is not signed. After each install or upgrade, macOS asks once whether orbis may read its Linear logins from the Keychain: choose "Always Allow".
+
+From source, with [Bun](https://bun.sh):
+
+```sh
+git clone https://github.com/educlopez/orbis && cd orbis
 bun install
 bun link          # puts the orbis command on your PATH
 ```
+
+## Releasing
+
+Bump `version` in `package.json`, merge, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). The `release` workflow builds one binary per macOS architecture, publishes them as a GitHub release and updates the cask in `educlopez/homebrew-tap` (needs the `HOMEBREW_TAP_TOKEN` secret).
 
 ## First run
 
