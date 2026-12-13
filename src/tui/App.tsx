@@ -1,7 +1,12 @@
 import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from "@opentui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AGENTS, installedAgents } from "../agents.ts";
-import { CONFIG_PATH, PR_PRESETS, repoFor, saveConfig, type Config } from "../config.ts";
+import { basename } from "node:path";
+import { CONFIG_PATH, isGithub, PR_PRESETS, repoFor, saveConfig, type Config } from "../config.ts";
+import { runDoctor } from "../doctor.ts";
+import { ghAuthOk } from "../github/issues.ts";
+import { parentTitles, rankIssues, scoreIssue, haystack, STATUS_FILTERS, uniqueIssues, type StatusFilter } from "../search.ts";
+import { startupUpdate, updateMessage } from "../update.ts";
 import { startDevServer, waitForPort } from "../dev.ts";
 import { listBatches, markDraft, openDrafts, startIntake, type Batch } from "../inbox.ts";
 import { findOrphans, listJobs, removeEmptyTree, type Job, type Orphan } from "../jobs.ts";
@@ -15,7 +20,7 @@ import * as rex from "../rex.ts";
 import { run } from "../sh.ts";
 import { keyOf, loadState, logEvent, readEvents, saveState, type Launch, type OrbisEvent, type State } from "../state.ts";
 import { launchUsage, type Usage } from "../usage.ts";
-import { createIssue, findRepos, listTeams, loadIssues } from "./data.ts";
+import { createIssue, findRepos, listTeams, loadIssues, searchRemote } from "./data.ts";
 import { Hint, Onboarding } from "./Onboarding.tsx";
 import { C, editText, fitHints, SPINNER, tabLabel, type Key } from "./theme.ts";
 import {
@@ -90,6 +95,10 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [orphans, setOrphans] = useState<Orphan[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(null);
+  const [remote, setRemote] = useState<{ query: string; issues: Issue[]; loading: boolean }>({ query: "", issues: [], loading: false });
+  const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+  const [updateNote, setUpdateNote] = useState<string | null>(null);
   const seenUpdates = useRef<Set<string> | null>(null);
   const busy = useRef(false);
   const cfgRef = useRef(cfg);
@@ -113,10 +122,11 @@ export function App({ initialCfg }: { initialCfg: Config }) {
 
   const checkConnections = useCallback(async (c: Config) => {
     const out: Record<string, boolean> = {};
-    for (const a of Object.keys(c.accounts)) out[a] = await hasCredentials(a).catch(() => false);
+    const gh = Object.values(c.accounts).some(isGithub) ? await ghAuthOk() : false;
+    for (const a of Object.keys(c.accounts)) out[a] = isGithub(c.accounts[a]) ? gh : await hasCredentials(a).catch(() => false);
     setConnected(out);
     // Accounts from older configs lack the workspace name: fill it in once.
-    const missing = Object.keys(c.accounts).filter((a) => out[a] && !c.accounts[a]!.workspace);
+    const missing = Object.keys(c.accounts).filter((a) => out[a] && !isGithub(c.accounts[a]) && !c.accounts[a]!.workspace);
     if (!missing.length) return;
     const next: Config = { ...c, accounts: { ...c.accounts } };
     for (const a of missing) {
@@ -193,7 +203,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const refreshUpdates = useCallback(async (c: Config) => {
     setCheckingUpdates(true);
     const all: Update[] = [];
-    for (const a of Object.keys(c.accounts)) all.push(...(await unreadUpdates(a).catch(() => [])));
+    for (const a of Object.keys(c.accounts)) {
+      if (!isGithub(c.accounts[a])) all.push(...(await unreadUpdates(a).catch(() => [])));
+    }
     all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     setUpdates(all);
     setCheckingUpdates(false);
@@ -238,32 +250,50 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizard === "first-run"]);
 
+  // Like Claude Code: check for a new release on start, in the background, never blocking.
+  useEffect(() => {
+    void startupUpdate(cfgRef.current, (s) => setUpdateNote(updateMessage(s))).catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (view === "Stats") void refreshUsage(Object.values(state.launches));
     if (view === "Jobs") void refreshJobs(cfg, state.launches);
     if (view === "Inbox") void listBatches().then(setBatches);
   }, [view]);
 
-  const source = view === "Backlog" ? backlog : issues;
+  // A status chip looks at every loaded issue, so "backlog" works from 1 Issues too.
+  const source = useMemo(
+    () => (statusFilter ? [...issues, ...backlog].filter((i) => i.statusType === statusFilter) : view === "Backlog" ? backlog : issues),
+    [statusFilter, view, issues, backlog],
+  );
+  /** Every issue orbis knows about: both lists and the sub-issues loaded by expanding. */
+  const pool = useMemo(() => {
+    const kids = Object.values(expanded).flatMap((e) => (e === "loading" ? [] : e.open));
+    return uniqueIssues([...issues, ...backlog, ...kids]);
+  }, [issues, backlog, expanded]);
+  const parents = useMemo(() => parentTitles(pool), [pool]);
   const projects = useMemo(
     () =>
       [...new Set(source.filter((i) => !accountFilter || i.account === accountFilter).map((i) => i.project ?? i.team))].sort(),
     [source, accountFilter],
   );
 
-  const list = useMemo(() => {
-    const q = filter.toLowerCase();
-    return source.filter(
-      (i) =>
-        (!accountFilter || i.account === accountFilter) &&
-        (!projectFilter || (i.project ?? i.team) === projectFilter) &&
-        (!q || `${i.id} ${i.title} ${i.project ?? ""} ${i.team} ${i.labels.join(" ")}`.toLowerCase().includes(q)),
-    );
-  }, [source, accountFilter, projectFilter, filter]);
+  const list = useMemo(
+    () =>
+      source.filter(
+        (i) =>
+          (!accountFilter || i.account === accountFilter) &&
+          (!projectFilter || (i.project ?? i.team) === projectFilter) &&
+          (!filter.trim() || scoreIssue(filter, haystack(i, i.parentId ? parents.get(`${i.account}:${i.parentId}`) : undefined)) > 0),
+      ),
+    [source, accountFilter, projectFilter, filter, parents],
+  );
 
   /** List rows: top-level issues, and under an expanded one its open sub-issues. */
   const issueRows = useMemo<IssueRow[]>(() => {
     if (subsOnly) return list.filter((i) => i.parentId).map((issue) => ({ issue, depth: 0 }));
+    // While filtering by text, show every match on its own row: a sub-issue must not hide under its parent.
+    if (filter.trim()) return list.map((issue) => ({ issue, depth: 0 }));
     const inList = new Set(list.map((i) => keyOf(i.account, i.id)));
     const mine = new Map<string, number>();
     for (const i of list) {
@@ -281,7 +311,41 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       if (exp && exp !== "loading") for (const c of exp.open) out.push({ issue: c, depth: 1 });
     }
     return out;
-  }, [list, expanded, subsOnly]);
+  }, [list, expanded, subsOnly, filter]);
+
+  useEffect(() => {
+    if (!pendingFocus) return;
+    const at = issueRows.findIndex((r) => keyOf(r.issue.account, r.issue.id) === pendingFocus);
+    if (at >= 0) {
+      setCursor(at);
+      setPendingFocus(null);
+    }
+  }, [issueRows, pendingFocus]);
+
+  /** Search palette results: loaded issues ranked, then server-side matches orbis had not loaded. */
+  const searchQuery = modal?.kind === "search" ? modal.value : "";
+  const searchResults = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    const local = rankIssues(searchQuery, pool, parents);
+    const known = new Set(pool.map((i) => keyOf(i.account, i.id)));
+    const extra = remote.query === searchQuery ? remote.issues.filter((i) => !known.has(keyOf(i.account, i.id))) : [];
+    const ranked = rankIssues(searchQuery, extra, parents);
+    const rest = extra.filter((i) => !ranked.includes(i));
+    return [...local, ...uniqueIssues([...ranked, ...rest]).map((i) => ({ ...i, remote: true }))];
+  }, [searchQuery, pool, parents, remote]);
+
+  // Server-side search, 300 ms after the last key.
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) return setRemote((r) => ({ ...r, loading: false }));
+    setRemote((r) => ({ ...r, loading: true }));
+    const t = setTimeout(() => {
+      void searchRemote(cfgRef.current, q).then((found) =>
+        setRemote({ query: searchQuery, issues: found, loading: false }),
+      );
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
@@ -343,7 +407,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       if (!repo) {
         const repos = findRepos(acc.roots);
         if (!repos.length) return say(`No git repos under ${acc.roots.join(", ")}. Change the folders in 7 Settings (f).`, "error");
-        setModal({ kind: "repo", issue, background, repos, index: 0, goal });
+        // A GitHub issue names its repo: start on the local clone with the same name.
+        const same = repos.findIndex((r) => basename(r) === issue.project);
+        setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal });
         return;
       }
       say(`Launching ${issue.id}${goal ? " with a goal" : ""}…`);
@@ -384,6 +450,11 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   };
 
   async function reconnect(account: string) {
+    if (isGithub(cfg.accounts[account])) {
+      const okGh = await ghAuthOk();
+      setConnected((x) => ({ ...x, [account]: okGh }));
+      return say(okGh ? `${account}: gh is logged in` : `${account}: gh is not logged in. Run gh auth login in a shell, then R again.`, okGh ? "ok" : "error");
+    }
     say(`Opening Linear to reconnect ${account}…`);
     try {
       await connectAccount(account);
@@ -411,6 +482,10 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     if (wizard) return;
     if (modal) return handleModalKey(key);
     if (filtering) {
+      if (key.ctrl && key.name === "k") {
+        setFiltering(false);
+        return openSearch();
+      }
       if (key.name === "escape") {
         setFiltering(false);
         setFilter("");
@@ -420,6 +495,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       setCursor(0);
       return;
     }
+    if (key.ctrl && key.name === "k") return openSearch();
     const n = Number(key.name);
     if (key.number && n >= 1 && n <= VIEWS.length) {
       setView(VIEWS[n - 1]!);
@@ -483,6 +559,11 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return;
       case "s":
         if (key.shift && currentLaunch) return void openShellSplit(currentLaunch);
+        if (!key.shift && isList) {
+          const at = STATUS_FILTERS.findIndex((f) => f.key === statusFilter);
+          setStatusFilter(STATUS_FILTERS[(at + 1) % STATUS_FILTERS.length]!.key);
+          setCursor(0);
+        }
         return;
       case "z":
         if (currentLaunch) return void togglePause(currentLaunch);
@@ -567,6 +648,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return false;
       case "e":
         void run(["open", "-t", CONFIG_PATH]);
+        return true;
+      case "d":
+        openDoctor();
         return true;
       case "r":
         if (key.shift && currentAccount) {
@@ -748,7 +832,46 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     }
   }
 
+  function openSearch() {
+    setModal({ kind: "search", value: "", index: 0 });
+  }
+
+  function openDoctor() {
+    setModal({ kind: "doctor", checks: null });
+    void runDoctor()
+      .then((checks) => setModal((m) => (m?.kind === "doctor" ? { ...m, checks } : m)))
+      .catch((err) => say(`Doctor: ${(err as Error).message}`, "error"));
+  }
+
+  /**
+   * Show a search result where it lives: its view with every filter cleared,
+   * its parent expanded when it is a sub-issue, and the cursor on it. An issue
+   * orbis had not loaded opens in a preview instead.
+   */
+  async function openIssue(issue: Issue) {
+    const parent = issue.parentId ? pool.find((x) => x.account === issue.account && x.id === issue.parentId) : undefined;
+    const home = (x: Issue) => (issues.some((y) => y.account === x.account && y.id === x.id) ? "Issues" : backlog.some((y) => y.account === x.account && y.id === x.id) ? "Backlog" : null);
+    const where = home(issue) ?? (parent ? home(parent) : null);
+    if (!where) return setModal({ kind: "preview", issue });
+    setModal(null);
+    setView(where);
+    setAccountFilter(null);
+    setProjectFilter(null);
+    setStatusFilter(null);
+    setFilter("");
+    setFiltering(false);
+    setSubsOnly(false);
+    setPendingFocus(keyOf(issue.account, issue.id));
+    // A sub-issue whose parent is in the same list only shows under the expanded parent.
+    const list = where === "Issues" ? issues : backlog;
+    if (parent && list.some((y) => y.account === parent.account && y.id === parent.id) && !expanded[keyOf(parent.account, parent.id)]) {
+      await toggleExpand(parent);
+    }
+    say(`${issue.id}${parent ? ` (sub-issue of ${parent.id})` : ""}: enter launch · b background · G goal`, "ok");
+  }
+
   async function toggleExpand(issue: Issue) {
+    if (issue.provider === "github") return say("GitHub issues show without sub-issues in orbis");
     const k = keyOf(issue.account, issue.id);
     if (expanded[k]) {
       setExpanded(({ [k]: _drop, ...rest }) => rest);
@@ -838,6 +961,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     const text = new TextDecoder().decode(event.bytes).replace(/[\r\n]+/g, " ");
     const key: Key = { name: "", sequence: text, ctrl: false, meta: false, shift: false };
     if (filtering) setFilter((f) => editText(f, key) ?? f);
+    else if (modal?.kind === "search") setModal((m) => (m?.kind === "search" ? { ...m, value: editText(m.value, key) ?? m.value, index: 0 } : m));
     else if (modal) typeIntoModal(key);
   });
 
@@ -849,6 +973,29 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     const up = key.name === "up" || (key.name === "k" && !("value" in modal));
     switch (modal.kind) {
       case "help":
+        return setModal(null);
+      case "search": {
+        const n = searchResults.length;
+        if (key.name === "down" || (key.ctrl && key.name === "n")) return setModal({ ...modal, index: Math.min(modal.index + 1, Math.max(0, n - 1)) });
+        if (key.name === "up" || (key.ctrl && key.name === "p")) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
+        if (key.name === "return") {
+          const hit = searchResults[modal.index];
+          if (hit) void openIssue(hit);
+          return;
+        }
+        // Functional update: keys typed fast arrive before React re-renders.
+        setModal((m) => (m?.kind === "search" ? { ...m, value: editText(m.value, key) ?? m.value, index: 0 } : m));
+        return;
+      }
+      case "preview":
+        if (key.name === "return" || key.name === "b") {
+          setModal(null);
+          return void doLaunch(modal.issue, key.name === "b");
+        }
+        if (key.name === "o") return void run(["open", modal.issue.url]);
+        return;
+      case "doctor":
+        if (key.name === "r") return openDoctor();
         return setModal(null);
       case "confirm-remove":
         setModal(null);
@@ -914,6 +1061,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         if (key.name === "return") {
           if (!modal.value.trim()) return;
           const { account, value } = modal;
+          if (isGithub(cfg.accounts[account])) return say("orbis creates issues in Linear only. For GitHub: gh issue create, or tab to a Linear workspace", "error");
           say("Loading teams…");
           void listTeams(account)
             .then((teams) => setModal({ kind: "new-team", account, title: value.trim(), teams, index: 0, start: false }))
@@ -932,6 +1080,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           const source = modal.value.trim();
           if (!source) return;
           const { account } = modal;
+          if (isGithub(cfg.accounts[account])) return say("Drafts become Linear issues: tab to a Linear workspace", "error");
           const acc = cfg.accounts[account]!;
           setModal(null);
           say("Starting an agent to read it…");
@@ -1079,25 +1228,25 @@ export function App({ initialCfg }: { initialCfg: Config }) {
 
   const paneW = showDetails && (isList || view === "Sessions" || view === "Inbox") ? Math.min(64, Math.max(36, Math.floor(width * 0.34))) : 0;
   const listW = width - 2 - (paneW ? paneW + 1 : 0);
-  const bodyH = Math.max(5, height - 7);
+  const bodyH = Math.max(5, height - 7 - (updateNote ? 1 : 0));
   const groupRows = isList ? Object.keys(counts).length : view === "Inbox" || view === "Jobs" ? 2 : 0;
   const visible = Math.max(3, bodyH - groupRows);
   const top = Math.max(0, Math.min(cursor - Math.floor(visible / 2), rows - visible));
 
   const hints: Array<[string, string]> =
     view === "Settings"
-      ? [["a", "add workspace"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["p", "PR"], ["l", "login"], ["b", "before"], ["m", "merged"], ["N", "notifications"], ["e", "edit file"]]
+      ? [["a", "add workspace"], ["d", "doctor"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["p", "PR"], ["l", "login"], ["b", "before"], ["m", "merged"], ["N", "notifications"], ["e", "edit file"]]
       : view === "Inbox"
-        ? [["a", "paste a source"], ["enter", currentInbox?.kind === "draft" ? "create" : "open"], ["m", "mark read"], ["d", "drop draft"], ["L", "launch issue"], ["tab", "account"], ["?", "help"]]
+        ? [["ctrl+k", "search"], ["a", "paste a source"], ["enter", currentInbox?.kind === "draft" ? "create" : "open"], ["m", "mark read"], ["d", "drop draft"], ["L", "launch issue"], ["tab", "account"], ["?", "help"]]
       : view === "Jobs"
         ? [["d", "remove worktree"], ["r", "refresh"], ["?", "help"]]
       : view === "Sessions"
-        ? [["enter", currentLaunch?.lost ? "reopen" : "go to tab"], ["H", "hand off"], ["D", "dev server"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["c", "clean up"], ["L", "local task"], ["?", "help"]]
+        ? [["ctrl+k", "search"], ["enter", currentLaunch?.lost ? "reopen" : "go to tab"], ["H", "hand off"], ["D", "dev server"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["c", "clean up"], ["L", "local task"], ["?", "help"]]
         : view === "Stats"
           ? [["t", "range"], ["g", "issue / project"], ["?", "help"]]
           : view === "Today" || view === "Log"
             ? [["?", "help"], ["q", "quit"]]
-            : [["enter", "launch"], ["b", "background"], ["G", "goal"], ["x", "mark"], ["space", "sub-issues"], ["/", "filter"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["L", "local task"], ["?", "help"]];
+            : [["enter", "launch"], ["ctrl+k", "search"], ["/", "filter"], ["s", "status"], ["b", "background"], ["G", "goal"], ["x", "mark"], ["space", "sub-issues"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["L", "local task"], ["?", "help"]];
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor={C.bg}>
@@ -1134,6 +1283,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           {isList && (
             <span fg={projectFilter ? C.bright : C.dim}>{`│  ‹ ${projectFilter ?? "all projects"} ›   `}</span>
           )}
+          {isList && statusFilter && (
+            <span fg={C.yellow}>{`status: ${STATUS_FILTERS.find((f) => f.key === statusFilter)?.label}   `}</span>
+          )}
           {isList && subsOnly && <span fg={C.yellow}>{"sub-issues only   "}</span>}
           {filtering || filter ? <span fg={C.yellow}>{`/${filter}${filtering ? "▏" : ""}`}</span> : null}
         </text>
@@ -1144,9 +1296,9 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           {isList && !issueRows.length && (
             <text fg={C.dim} wrapMode="word">
               {loading && !loaded
-                ? "Loading issues from Linear…"
-                : filter || projectFilter || subsOnly
-                  ? "No issues match the filter."
+                ? "Loading issues…"
+                : filter || projectFilter || subsOnly || statusFilter
+                  ? "No issues match the filter. ctrl+k searches every view and workspace."
                   : view === "Backlog"
                     ? "Backlog is empty."
                     : "No open issues assigned to you. Press n to create one."}
@@ -1227,9 +1379,21 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         )}
       </box>
 
-      {modal && <ModalView modal={modal} accounts={accounts} installed={installed} />}
+      {modal && (
+        <ModalView
+          modal={modal}
+          accounts={accounts}
+          installed={installed}
+          search={{ results: searchResults, loading: remote.loading, launches: state.launches, height: Math.max(6, height - 12), width: width - 14 }}
+        />
+      )}
 
       <box flexDirection="column" paddingLeft={1} paddingRight={1} backgroundColor={C.panel}>
+        {updateNote && (
+          <text wrapMode="none" truncate fg={C.accent}>
+            {updateNote}
+          </text>
+        )}
         <Hint keys={fitHints(hints, width - 2)} />
         <text wrapMode="none" truncate fg={flash?.kind === "error" ? C.red : flash?.kind === "ok" ? C.green : C.muted}>
           {flash?.text ?? (isList || view === "Sessions" || view === "Settings" || view === "Inbox" || view === "Jobs" ? `${rows} ${view === "Sessions" ? "sessions" : view === "Settings" ? "workspaces" : view === "Inbox" ? "items" : view === "Jobs" ? "items" : "issues"}${marked.size ? ` · ${marked.size} marked` : ""}` : " ")}

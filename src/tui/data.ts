@@ -1,24 +1,31 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Config } from "../config.ts";
+import { isGithub, type Config } from "../config.ts";
+import { githubIssues, searchGithub } from "../github/issues.ts";
 import { callTool, NotConnectedError } from "../linear/mcp.ts";
-import { linear, myIssues, type Issue } from "../linear/issues.ts";
+import { linear, myIssues, searchIssues, type Issue } from "../linear/issues.ts";
 import { expandHome } from "../sh.ts";
 
 export type IssueBuckets = { active: Issue[]; backlog: Issue[]; errors: string[]; disconnected: string[] };
 
-/** Issues assigned to me in every account: started + unstarted, and backlog. */
+/** Issues assigned to me in every account: started, unstarted and triage, and backlog. */
 export async function loadIssues(cfg: Config): Promise<IssueBuckets> {
   const out: IssueBuckets = { active: [], backlog: [], errors: [], disconnected: [] };
   await Promise.all(
     Object.keys(cfg.accounts).map(async (account) => {
       try {
-        const [started, unstarted, backlog] = await Promise.all([
+        if (isGithub(cfg.accounts[account])) {
+          out.active.push(...(await githubIssues(account, cfg.accounts[account]!)));
+          return;
+        }
+        const [started, unstarted, triage, backlog] = await Promise.all([
           myIssues(account, "started"),
           myIssues(account, "unstarted"),
+          // Not every team has triage; its absence must not hide the rest.
+          myIssues(account, "triage").catch(() => []),
           myIssues(account, "backlog"),
         ]);
-        out.active.push(...started, ...unstarted);
+        out.active.push(...started, ...unstarted, ...triage);
         out.backlog.push(...backlog);
       } catch (err) {
         if (err instanceof NotConnectedError) out.disconnected.push(account);
@@ -26,10 +33,23 @@ export async function loadIssues(cfg: Config): Promise<IssueBuckets> {
       }
     }),
   );
-  const rank = (i: Issue) => (i.statusType === "started" ? 0 : 1);
+  const rank = (i: Issue) => (i.statusType === "started" ? 0 : i.statusType === "unstarted" ? 1 : 2);
   out.active.sort((a, b) => rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt));
   out.backlog.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return out;
+}
+
+/**
+ * Server-side search in every account, for issues not assigned to me or not
+ * loaded: Linear's list_issues query, and gh search for GitHub accounts.
+ */
+export async function searchRemote(cfg: Config, query: string): Promise<Issue[]> {
+  const found = await Promise.all(
+    Object.entries(cfg.accounts).map(([account, acc]) =>
+      (isGithub(acc) ? searchGithub(account, acc, query) : searchIssues(account, query)).catch(() => [] as Issue[]),
+    ),
+  );
+  return found.flat();
 }
 
 const isRepo = (dir: string) => existsSync(join(dir, ".git"));

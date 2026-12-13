@@ -4,6 +4,7 @@ import { agentCommand, agentHome, AGENTS, latestCodexSession, resumeCommand } fr
 import { DEFAULT_GOAL, type AccountConfig } from "./config.ts";
 import { canRemoveWorktree, ensureWorktree, mainWorktree, removeWorktree } from "./git.ts";
 import { prForBranch, prReview } from "./gh.ts";
+import { githubNumber } from "./github/issues.ts";
 import { issueDetail, setIssueState, type Issue } from "./linear/issues.ts";
 import * as rex from "./rex.ts";
 import { expandHome, run } from "./sh.ts";
@@ -21,7 +22,11 @@ export function buildPrompt(issue: Issue, acc: AccountConfig, opts: { goal?: boo
     : issue.description;
   return [
     ...(acc.preamble ? [acc.preamble, ""] : []),
-    opts.local ? `Task: ${issue.title}` : `Work on Linear issue ${issue.id}: ${issue.title}`,
+    opts.local
+      ? `Task: ${issue.title}`
+      : issue.provider === "github"
+        ? `Work on GitHub issue ${issue.repo ?? issue.team}#${githubNumber(issue.id)}: ${issue.title}`
+        : `Work on Linear issue ${issue.id}: ${issue.title}`,
     ...(issue.url ? [issue.url] : []),
     "",
     desc || "(no description)",
@@ -30,8 +35,13 @@ export function buildPrompt(issue: Issue, acc: AccountConfig, opts: { goal?: boo
     "orbis manages this Rex session and tab: do not rename the Rex session or the tab.",
     ...(opts.goal ? ["", `Goal mode: ${acc.goal ?? DEFAULT_GOAL}`] : []),
     `When the work is done and verified: ${acc.pr}`,
+    ...(issue.provider === "github" ? [closesLine(issue.id)] : []),
   ].join("\n");
 }
+
+/** GitHub closes the issue when a PR whose body says "Fixes #123" merges. */
+const closesLine = (id: string) =>
+  `In the pull request body, include the line "Fixes #${githubNumber(id)}" so GitHub closes the issue when the PR merges.`;
 
 export function sessionLabelFor(project: string | null, repo: string): string {
   return (project ?? basename(repo)).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -93,7 +103,9 @@ export async function launchIssue(opts: {
       return existing;
     }
   }
-  const issue = opts.fetchDetail === false || opts.local
+  const github = opts.issue.provider === "github";
+  // GitHub search results already carry the full body; only Linear needs a second read.
+  const issue = opts.fetchDetail === false || opts.local || github
     ? opts.issue
     : await issueDetail(opts.issue.account, opts.issue.id).catch(() => opts.issue);
   const agent = opts.agent ?? acc.agent;
@@ -132,12 +144,13 @@ export async function launchIssue(opts: {
     ...(Object.keys(env).length ? { env } : {}),
     ...(opts.goal ? { goal: true } : {}),
     ...(opts.local ? { local: true } : {}),
+    ...(github ? { provider: "github" as const } : {}),
     startedAt: now,
     updatedAt: now,
   };
   state.launches[key] = launch;
   await logEvent("launch", key, `${agent} in ${worktree}${opts.goal ? " (goal)" : ""}`);
-  if (!opts.local && issue.statusType !== "started") {
+  if (!opts.local && !github && issue.statusType !== "started") {
     await setIssueState(issue.account, issue.id, "In Progress").catch(() =>
       setIssueState(issue.account, issue.id, "started").catch(() => {}),
     );
@@ -204,7 +217,9 @@ export async function handoffPrompt(l: Launch, acc: AccountConfig, issue?: Issue
   const from = AGENTS[l.agent]?.label ?? l.agent;
   return [
     ...(acc.preamble ? [acc.preamble, ""] : []),
-    l.local ? `Take over this task: ${l.title}` : `Take over Linear issue ${l.issueId}: ${l.title}`,
+    l.local
+      ? `Take over this task: ${l.title}`
+      : `Take over ${l.provider === "github" ? "GitHub" : "Linear"} issue ${l.issueId}: ${l.title}`,
     ...(l.url ? [l.url] : []),
     ...(issue?.description ? ["", issue.description.slice(0, MAX_PROMPT_DESCRIPTION)] : []),
     "",
@@ -220,6 +235,7 @@ export async function handoffPrompt(l: Launch, acc: AccountConfig, issue?: Issue
     "",
     "orbis manages this Rex session and tab: do not rename the Rex session or the tab.",
     `When the work is done and verified: ${acc.pr}`,
+    ...(l.provider === "github" ? [closesLine(l.issueId)] : []),
   ].join("\n");
 }
 
