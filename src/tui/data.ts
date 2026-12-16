@@ -76,7 +76,11 @@ export function findRepos(roots: string[]): string[] {
       else if (depth > 1) walk(full, depth - 1);
     }
   };
-  for (const r of roots) walk(expandHome(r), 2);
+  for (const r of roots) {
+    const root = expandHome(r);
+    if (isRepo(root)) found.push(root);
+    else walk(root, 2);
+  }
   return found.sort();
 }
 
