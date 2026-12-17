@@ -1,6 +1,6 @@
 {
   "name": "@educlopez/orbis",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "Terminal command center for coding agents: Linear issues to Rex sessions, worktrees and PRs",
