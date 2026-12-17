@@ -110,6 +110,7 @@ Sessions, PRs, the wrap-up and cleanup work the same for both. GitHub issues sho
 | `enter` | Launch the issue · in Sessions, jump to its tab, or reopen it when the tab is lost |
 | `b` | Launch in the background |
 | `G` | Launch with a goal: the agent writes a verifiable done condition and works until it holds |
+| `A` | Launch with another agent (Claude Code, Codex…); the account stays the workspace's |
 | `L` | Local task: worktree, tab and agent for work with no Linear issue (branch `task/<slug>`) |
 | `H` | In Sessions: hand the work to another agent |
 | `D` | In Sessions: start the dev server in the issue's shell pane on a free port and open it |
