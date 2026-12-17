@@ -12,6 +12,7 @@ import type { Job, Orphan } from "../jobs.ts";
 import type { Issue } from "../linear/issues.ts";
 import type { Update } from "../linear/updates.ts";
 import { keyOf, type Launch, type OrbisEvent } from "../state.ts";
+import { pickerRows, type Picker } from "../github/repos.ts";
 import { fmtDuration, fmtTokens, type Usage } from "../usage.ts";
 import type { IssueRow } from "./App.tsx";
 import type { Team } from "./data.ts";
@@ -882,6 +883,8 @@ export function JobsView(props: { rows: JobsRow[]; offset: number; cursor: numbe
 
 export type Modal =
   | { kind: "repo"; issue: Issue; background: boolean; repos: string[]; index: number; goal?: boolean }
+  | { kind: "clone"; issue: Issue; background: boolean; goal?: boolean; target: string; repos: string[]; cloning?: boolean }
+  | { kind: "watch"; account: string; picker: Picker }
   | { kind: "new-title"; account: string; value: string }
   | { kind: "confirm-remove"; account: string }
   | { kind: "edit-roots"; account: string; value: string }
@@ -928,7 +931,7 @@ const HELP: Array<[string, string]> = [
   ["Jobs", "d remove a worktree left behind (same checks as wt-rm)"],
   ["r", "refresh"],
   ["Stats: t g", "time range · group by issue or project"],
-  ["Settings", "a add · d doctor · R reconnect · x remove · g agent · f folders · p PR · l login · b before · m merged · N notifications"],
+  ["Settings", "a add · d doctor · R reconnect · x remove · g agent · f folders · w GitHub repos · p PR · l login · b before · m merged · N notifications"],
   ["q", "quit"],
 ];
 
@@ -979,6 +982,57 @@ const FIELD_HELP: Record<"env" | "preamble" | "on_merge", [string, string]> = {
     "orbis waits until the agent goes idle (30 min at most), then cleans up. e.g. Close the session: save a summary and note what you learned. Empty cleans up right away.",
   ],
 };
+
+/**
+ * Filterable multi-select of GitHub repos: type to filter, space toggles,
+ * enter confirms. Row 0 is "every issue assigned to me" (an empty selection).
+ */
+export function RepoPicker({ picker, height, width }: { picker: Picker; height: number; width: number }) {
+  const rows = pickerRows(picker);
+  const all = ["", ...rows];
+  const size = Math.max(3, height);
+  const start = Math.max(0, Math.min(picker.index - Math.floor(size / 2), all.length - size));
+  const home = process.env.HOME ?? "";
+  // Columns cut by hand: a row the renderer truncates loses its middle.
+  const nameW = Math.max(16, Math.min(40, Math.floor((width - 6) * 0.55)));
+  const noteW = Math.max(0, width - 6 - nameW - 1);
+  const tail = (s: string, n: number) => (s.length <= n ? s : n <= 1 ? "" : "…" + s.slice(s.length - n + 1));
+  const isOn = (r: string) => picker.selected.some((s) => s.toLowerCase() === r.toLowerCase());
+  return (
+    <box flexDirection="column">
+      <Input value={picker.filter} />
+      {picker.error && (
+        <text fg={C.red} wrapMode="word">
+          {picker.error}
+        </text>
+      )}
+      {!picker.repos && !picker.error && <text fg={C.dim}>Asking gh for your repos…</text>}
+      {all.slice(start, start + size).map((r, n) => {
+        const i = start + n;
+        const sel = i === picker.index;
+        const on = i === 0 ? picker.selected.length === 0 : isOn(r);
+        const clone = i > 0 && picker.clones ? picker.clones.get(r.toLowerCase()) : undefined;
+        const note =
+          i === 0 ? "no repo list"
+          : !r.includes("/") ? "owner: every repo"
+          : !picker.clones ? ""
+          : clone ? clone.replace(home, "~")
+          : "not cloned";
+        return (
+          <box key={r || "*"} backgroundColor={sel ? C.selBg : undefined}>
+            <text wrapMode="none" truncate>
+              <span fg={C.accent}>{sel ? "› " : "  "}</span>
+              <span fg={on ? C.green : C.dim}>{on ? "[x] " : "[ ] "}</span>
+              <span fg={sel ? C.bright : C.text}>{pad(i === 0 ? "Every issue assigned to me" : r, nameW)}</span>
+              <span fg={clone || i === 0 || !r.includes("/") ? C.dim : C.orange}>{` ${tail(note, noteW)}`}</span>
+            </text>
+          </box>
+        );
+      })}
+      {picker.repos && !rows.length && picker.filter && <text fg={C.dim}>No repo matches.</text>}
+    </box>
+  );
+}
 
 export type SearchProps = { results: Issue[]; loading: boolean; launches: Record<string, Launch>; height: number; width: number };
 
@@ -1114,6 +1168,31 @@ export function ModalView({ modal, accounts, installed, search }: { modal: Modal
           {modal.repos.slice(Math.max(0, modal.index - 8), Math.max(0, modal.index - 8) + 16).map((r) => (
             <Choice key={r} sel={r === modal.repos[modal.index]} label={r.replace(process.env.HOME ?? "", "~")} />
           ))}
+        </>
+      )}
+      {modal.kind === "clone" && (
+        <>
+          <Title>{`${modal.issue.repo} has no local clone`}</Title>
+          <box height={1} />
+          {modal.cloning ? (
+            <text fg={C.muted} wrapMode="word">{`Cloning into ${modal.target.replace(process.env.HOME ?? "", "~")}…`}</text>
+          ) : (
+            <>
+              <text fg={C.text} wrapMode="word">
+                {`Clone ${modal.issue.repo} into ${modal.target.replace(process.env.HOME ?? "", "~")}? orbis runs gh repo clone, then launches the issue and remembers the clone.`}
+              </text>
+              <box height={1} />
+              <Sub>{`y clone${modal.repos.length ? " · n pick a local repo instead" : ""} · esc cancel`}</Sub>
+            </>
+          )}
+        </>
+      )}
+      {modal.kind === "watch" && (
+        <>
+          <Title>{`Repos ${modal.account} watches`}</Title>
+          <Sub>type to filter · space toggle · enter save · esc cancel</Sub>
+          <box height={1} />
+          <RepoPicker picker={modal.picker} height={Math.max(5, search.height - 8)} width={search.width - 4} />
         </>
       )}
       {modal.kind === "new-title" && (

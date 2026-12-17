@@ -366,3 +366,64 @@ describe("agent reports, PR diffs and PR images", async () => {
     expect(findRepos([dir])).toEqual([dir]);
   });
 });
+
+describe("GitHub repos: pick from gh, find clones by remote, clone when missing", async () => {
+  const { githubSlug, listGhRepos, clonesByRemote, cloneParents, cloneTarget, newPicker, pickerKey, pickerRows } = await import("../../src/github/repos.ts");
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  const key = (name: string, sequence = ""): import("../../src/tui/theme.ts").Key => ({ name, sequence, ctrl: false, meta: false, shift: false });
+
+  test("githubSlug reads https and ssh remotes, and nothing else", () => {
+    expect(githubSlug("https://github.com/Acme/Web.git")).toBe("acme/web");
+    expect(githubSlug("https://github.com/acme/web")).toBe("acme/web");
+    expect(githubSlug("git@github.com:acme/web.git")).toBe("acme/web");
+    expect(githubSlug("ssh://git@github.com/acme/web.git")).toBe("acme/web");
+    expect(githubSlug("https://user@github.com/acme/web.git")).toBe("acme/web");
+    expect(githubSlug("https://gitlab.com/acme/web.git")).toBeNull();
+    expect(githubSlug("")).toBeNull();
+  });
+
+  test("listGhRepos merges the user's and each org's repos, drops archived, newest push first", async () => {
+    const seen: string[][] = [];
+    const runner = async (cmd: string[]) => {
+      seen.push(cmd);
+      if (cmd[2] === "user/orgs") return ok("acme");
+      if (cmd[3] === "acme") return ok(JSON.stringify([{ nameWithOwner: "acme/web", pushedAt: "2026-03-01", isArchived: false }, { nameWithOwner: "acme/old", pushedAt: "2026-04-01", isArchived: true }]));
+      return ok(JSON.stringify([{ nameWithOwner: "me/dots", pushedAt: "2026-01-01", isArchived: false }, { nameWithOwner: "acme/web", pushedAt: "2026-03-01", isArchived: false }]));
+    };
+    const repos = await listGhRepos(runner);
+    expect(repos.map((r) => r.nameWithOwner)).toEqual(["acme/web", "me/dots"]);
+    expect(seen.some((c) => c.includes("--json") && c.includes("nameWithOwner,pushedAt,isArchived"))).toBe(true);
+  });
+
+  test("clonesByRemote finds a clone whatever its folder is called", async () => {
+    const runner = async (cmd: string[]) =>
+      cmd[2] === "/code/website" ? ok("git@github.com:acme/web.git") : cmd[2] === "/code/x" ? ok("https://gitlab.com/a/b") : { ok: false, code: 2, stdout: "", stderr: "no origin" };
+    const map = await clonesByRemote(["/code/website", "/code/x", "/code/none"], runner);
+    expect(map.get("acme/web")).toBe("/code/website");
+    expect(map.size).toBe(1);
+    expect(cloneParents(["/a/b/web", "/a/b/api", "/c/d"])).toEqual(["/a/b", "/c"]);
+  });
+
+  test("cloneTarget picks a free folder under the root", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbis-clone-"));
+    expect(cloneTarget(root, "acme/web")).toBe(join(root, "web"));
+    mkdirSync(join(root, "web"));
+    expect(cloneTarget(root, "acme/web")).toBe(join(root, "web-acme"));
+  });
+
+  test("picker: type to filter, space toggles, row 0 is every issue, enter returns the watch list", () => {
+    let p = { ...newPicker(["globex"]), repos: [{ nameWithOwner: "acme/web", pushedAt: "2" }, { nameWithOwner: "acme/api", pushedAt: "1" }] };
+    // Watch entries gh does not list (an owner) stay as rows so they keep working.
+    expect(pickerRows(p)).toEqual(["globex", "acme/web", "acme/api"]);
+    for (const ch of "api") p = pickerKey(p, key(ch, ch)) as typeof p;
+    expect(pickerRows(p)).toEqual(["acme/api"]);
+    expect(p.index).toBe(1);
+    p = pickerKey(p, key("space", " ")) as typeof p;
+    expect(p.selected).toEqual(["globex", "acme/api"]);
+    expect(p.filter).toBe("api");
+    expect(pickerKey(p, key("return"))).toEqual({ done: ["globex", "acme/api"] });
+    p = pickerKey(p, key("up")) as typeof p;
+    p = pickerKey(p, key("space", " ")) as typeof p;
+    expect(pickerKey(p, key("return"))).toEqual({ done: [] });
+  });
+});
