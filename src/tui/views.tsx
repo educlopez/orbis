@@ -882,8 +882,9 @@ export function JobsView(props: { rows: JobsRow[]; offset: number; cursor: numbe
 }
 
 export type Modal =
-  | { kind: "repo"; issue: Issue; background: boolean; repos: string[]; index: number; goal?: boolean }
-  | { kind: "clone"; issue: Issue; background: boolean; goal?: boolean; target: string; repos: string[]; cloning?: boolean }
+  | { kind: "repo"; issue: Issue; background: boolean; repos: string[]; index: number; goal?: boolean; agent?: string }
+  | { kind: "clone"; issue: Issue; background: boolean; goal?: boolean; agent?: string; target: string; repos: string[]; cloning?: boolean }
+  | { kind: "launch-agent"; count: number; index: number; workspaceAgent?: string }
   | { kind: "watch"; account: string; picker: Picker }
   | { kind: "new-title"; account: string; value: string }
   | { kind: "confirm-remove"; account: string }
@@ -914,6 +915,7 @@ const HELP: Array<[string, string]> = [
   ["enter", "launch issue · Sessions: jump to its tab, or reopen a lost one"],
   ["b", "launch in the background"],
   ["G", "launch with a goal: a done condition the agent must prove"],
+  ["A", "launch with another agent; the account stays the workspace's"],
   ["L", "local task with no Linear issue (worktree, tab, agent)"],
   ["H", "Sessions: hand the work to another agent"],
   ["D", "Sessions: start the dev server on a free port and open it"],
@@ -1271,6 +1273,21 @@ export function ModalView({ modal, accounts, installed, search }: { modal: Modal
           <box height={1} />
           {modal.repos.slice(Math.max(0, modal.index - 8), Math.max(0, modal.index - 8) + 16).map((r) => (
             <Choice key={r} sel={r === modal.repos[modal.index]} label={r.replace(process.env.HOME ?? "", "~")} />
+          ))}
+        </>
+      )}
+      {modal.kind === "launch-agent" && (
+        <>
+          <Title>{modal.count > 1 ? `Launch ${modal.count} issues with` : "Launch with"}</Title>
+          <Sub>Only for this launch; the account stays the workspace's. enter launch · b background · esc cancel</Sub>
+          <box height={1} />
+          {Object.keys(AGENTS).map((a, i) => (
+            <Choice
+              key={a}
+              sel={i === modal.index}
+              label={AGENTS[a]!.label}
+              extra={a === modal.workspaceAgent ? "workspace default" : installed.includes(a) ? "installed" : "not found"}
+            />
           ))}
         </>
       )}

@@ -410,7 +410,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const currentJob = view === "Jobs" ? jobsRows[cursor] : undefined;
 
   const doLaunch = useCallback(
-    async (issue: Issue, background: boolean, repoOverride?: string, goal = false) => {
+    async (issue: Issue, background: boolean, repoOverride?: string, goal = false, agent?: string) => {
       const acc = cfg.accounts[issue.account];
       if (!acc) return;
       // A GitHub issue's own owner/repo mapping wins over a repo-name one from older configs.
@@ -427,7 +427,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           const root = acc.roots[0];
           if (root) {
             const target = cloneTarget(expandHome(root), issue.repo);
-            setModal({ kind: "clone", issue, background, goal, target, repos: findRepos(acc.roots) });
+            setModal({ kind: "clone", issue, background, goal, agent, target, repos: findRepos(acc.roots) });
             return;
           }
         }
@@ -436,13 +436,13 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         const repos = findRepos(acc.roots);
         if (!repos.length) return say(`No git repos under ${acc.roots.join(", ")}. Change the folders in 7 Settings (f).`, "error");
         const same = repos.findIndex((r) => basename(r) === issue.project);
-        setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal });
+        setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal, agent });
         return;
       }
-      say(`Launching ${issue.id}${goal ? " with a goal" : ""}…`);
+      say(`Launching ${issue.id}${goal ? " with a goal" : ""}${agent ? ` with ${AGENTS[agent]?.label ?? agent}` : ""}…`);
       try {
         const s = await loadState();
-        const l = await launchIssue({ state: s, issue, acc, repo, background, goal });
+        const l = await launchIssue({ state: s, issue, acc, repo, background, goal, agent });
         await persist(s);
         say(`Launched ${issue.id} in ${l.sessionLabel}${background ? " (background)" : ""}`, "ok");
         setIssues((xs) =>
@@ -456,12 +456,12 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   );
 
   const launchSelected = useCallback(
-    async (background: boolean, goal = false) => {
+    async (background: boolean, goal = false, agent?: string) => {
       const targets = marked.size
         ? issueRows.map((r) => r.issue).filter((i) => marked.has(keyOf(i.account, i.id)))
         : current ? [current] : [];
       setMarked(new Set());
-      for (const t of targets) await doLaunch(t, targets.length > 1 ? true : background, undefined, goal);
+      for (const t of targets) await doLaunch(t, targets.length > 1 ? true : background, undefined, goal, agent);
     },
     [marked, issueRows, current, doLaunch],
   );
@@ -623,6 +623,13 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return;
       case "g":
         if (key.shift && isList) return void launchSelected(false, true);
+        return;
+      case "a":
+        if (key.shift && isList && (current || marked.size)) {
+          const acc = current ? cfg.accounts[current.account] : undefined;
+          const count = marked.size || 1;
+          return setModal({ kind: "launch-agent", count, index: Math.max(0, Object.keys(AGENTS).indexOf(acc?.agent ?? "claude")), workspaceAgent: acc?.agent });
+        }
         return;
       case "l":
         if (key.shift && accounts.length) {
@@ -1075,17 +1082,17 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         if (key.name === "return") {
           const repo = modal.repos[modal.index]!;
           void rememberRepo(modal.issue, repo);
-          const { issue, background, goal } = modal;
+          const { issue, background, goal, agent } = modal;
           setModal(null);
-          void doLaunch(issue, background, repo, goal);
+          void doLaunch(issue, background, repo, goal, agent);
         }
         return;
       case "clone": {
         if (modal.cloning) return;
-        const { issue, background, goal, target, repos } = modal;
+        const { issue, background, goal, agent, target, repos } = modal;
         if (key.name === "n" && repos.length) {
           const same = repos.findIndex((r) => basename(r) === issue.project);
-          return setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal });
+          return setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal, agent });
         }
         if (key.name !== "y") return;
         setModal({ ...modal, cloning: true });
@@ -1095,7 +1102,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
             await rememberRepo(issue, target);
             setModal(null);
             say(`Cloned ${issue.repo}`, "ok");
-            await doLaunch(issue, background, target, goal);
+            await doLaunch(issue, background, target, goal, agent);
           } catch (err) {
             setModal(null);
             say(`Clone ${issue.repo} failed: ${(err as Error).message}`, "error");
@@ -1225,6 +1232,18 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           void startLocal(account, title, repo, goal);
         }
         return;
+      case "launch-agent": {
+        const names = Object.keys(AGENTS);
+        if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, names.length - 1) });
+        if (up) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
+        if (key.name === "return" || key.name === "b") {
+          const agent = names[modal.index]!;
+          if (!installed.includes(agent)) return say(`${AGENTS[agent]!.label} is not installed`, "error");
+          setModal(null);
+          void launchSelected(key.name === "b", false, agent);
+        }
+        return;
+      }
       case "handoff": {
         const names = Object.keys(AGENTS);
         if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, names.length - 1) });
@@ -1345,7 +1364,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
           ? [["t", "range"], ["g", "issue / project"], ["?", "help"]]
           : view === "Today" || view === "Log"
             ? [["?", "help"], ["q", "quit"]]
-            : [["enter", "launch"], ["ctrl+k", "search"], ["/", "filter"], ["s", "status"], ["b", "background"], ["G", "goal"], ["x", "mark"], ["space", "sub-issues"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["L", "local task"], ["?", "help"]];
+            : [["enter", "launch"], ["ctrl+k", "search"], ["/", "filter"], ["s", "status"], ["b", "background"], ["G", "goal"], ["A", "agent"], ["x", "mark"], ["space", "sub-issues"], ["tab", "account"], ["← →", "project"], ["F", "subs only"], ["i", "details"], ["n", "new"], ["L", "local task"], ["?", "help"]];
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor={C.bg}>
