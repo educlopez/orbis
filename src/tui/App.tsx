@@ -21,6 +21,8 @@ import * as rex from "../rex.ts";
 import { run } from "../sh.ts";
 import { keyOf, loadState, logEvent, readEvents, saveState, type Launch, type OrbisEvent, type State } from "../state.ts";
 import { launchUsage, type Usage } from "../usage.ts";
+import { launchReport, type Report } from "../report.ts";
+import { prDiff, splitDiff } from "../gh.ts";
 import { createIssue, findRepos, listTeams, loadIssues, searchRemote } from "./data.ts";
 import { Hint, Onboarding } from "./Onboarding.tsx";
 import { C, editText, fitHints, SPINNER, tabLabel, type Key } from "./theme.ts";
@@ -82,6 +84,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
   const [state, setState] = useState<State>({ launches: {} });
   const [agentStates, setAgentStates] = useState<AgentStates>({});
   const [usage, setUsage] = useState<Record<string, Usage | null>>({});
+  const [reports, setReports] = useState<Record<string, Report | null>>({});
   const [events, setEvents] = useState<OrbisEvent[]>([]);
   const [connected, setConnected] = useState<Record<string, boolean | undefined>>({});
   const [details, setDetails] = useState<boolean | null>(null);
@@ -154,8 +157,13 @@ export function App({ initialCfg }: { initialCfg: Config }) {
 
   const refreshUsage = useCallback(async (launches: Launch[]) => {
     const out: Record<string, Usage | null> = {};
-    for (const l of launches) out[l.key] = await launchUsage(l).catch(() => null);
+    const rep: Record<string, Report | null> = {};
+    for (const l of launches) {
+      out[l.key] = await launchUsage(l).catch(() => null);
+      rep[l.key] = await launchReport(l).catch(() => null);
+    }
     setUsage((u) => ({ ...u, ...out }));
+    setReports((r) => ({ ...r, ...rep }));
   }, []);
 
   const syncAll = useCallback(async () => {
@@ -603,6 +611,20 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       case "d":
         if (key.shift && currentLaunch) return void devServer(currentLaunch);
         return;
+      case "v": {
+        const l = currentLaunch;
+        if (!l?.pr) return say("No PR yet");
+        const title = `PR #${l.pr.number} · ${l.issueId} ${l.title}`;
+        setModal({ kind: "diff", title, files: null, scroll: 0 });
+        void prDiff(l.repo, l.pr.number).then((d) => {
+          if (d === null) {
+            setModal(null);
+            return say(`Could not read the diff of PR #${l.pr!.number}`, "error");
+          }
+          setModal((m) => (m?.kind === "diff" && m.title === title ? { ...m, files: splitDiff(d) } : m));
+        });
+        return;
+      }
       case "b":
         if (isList) return void launchSelected(true);
         return;
@@ -975,6 +997,13 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     switch (modal.kind) {
       case "help":
         return setModal(null);
+      case "diff": {
+        const page = Math.max(1, bodyH - 8);
+        const step = down ? 3 : up ? -3 : key.name === "space" || key.name === "pagedown" ? page : key.name === "pageup" ? -page : 0;
+        if (key.name === "q") return setModal(null);
+        if (step) setModal({ ...modal, scroll: Math.max(0, modal.scroll + step) });
+        return;
+      }
       case "search": {
         const n = searchResults.length;
         if (key.name === "down" || (key.ctrl && key.name === "n")) return setModal({ ...modal, index: Math.min(modal.index + 1, Math.max(0, n - 1)) });
@@ -1242,7 +1271,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
       : view === "Jobs"
         ? [["d", "remove worktree"], ["r", "refresh"], ["?", "help"]]
       : view === "Sessions"
-        ? [["ctrl+k", "search"], ["enter", currentLaunch?.lost ? "reopen" : "go to tab"], ["H", "hand off"], ["D", "dev server"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["c", "clean up"], ["L", "local task"], ["?", "help"]]
+        ? [["ctrl+k", "search"], ["enter", currentLaunch?.lost ? "reopen" : "go to tab"], ["H", "hand off"], ["D", "dev server"], ["S", "split"], ["z", "pause"], ["O", "PR"], ["v", "diff"], ["c", "clean up"], ["L", "local task"], ["?", "help"]]
         : view === "Stats"
           ? [["t", "range"], ["g", "issue / project"], ["?", "help"]]
           : view === "Today" || view === "Log"
@@ -1372,6 +1401,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
               launch={currentLaunch}
               agent={currentLaunch ? agentStates[currentLaunch.key] : undefined}
               usage={currentLaunch ? usage[currentLaunch.key] : undefined}
+              report={currentLaunch ? reports[currentLaunch.key] : undefined}
               height={bodyH}
               width={paneW - 3}
             />

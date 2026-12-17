@@ -7,7 +7,7 @@ A command center for coding agents, driven by your Linear issues or GitHub Issue
 1. creates a git worktree and branch for it,
 2. opens a Rex tab named after the issue, inside a session named after the project, with your agent on the left and a shell on the right,
 3. starts the agent with the issue as its first prompt and moves the issue to In Progress,
-4. shows the pull request in a zoomed split pane when it opens, with its checks, review and whether it has before/after media,
+4. shows the pull request in a zoomed split pane when it opens, with its checks, review and whether it has before/after media; the details pane draws the first image and the agent's last report,
 5. once the PR merges, optionally sends the agent a wrap-up instruction, then removes the worktree, the branch and the tab.
 
 Around that loop:
@@ -121,6 +121,7 @@ Sessions, PRs, the wrap-up and cleanup work the same for both. GitHub issues sho
 | `s` | Cycle the status filter: all, started, todo, backlog, triage |
 | `i` | Show or hide the details pane |
 | `o` / `O` | Open the issue / the PR in the browser |
+| `v` | Sessions: view the PR's diff, one block per file (`j` `k` scroll, `space` page) |
 | `c` / `C` | Clean up a session (`C` skips the safety checks) |
 | `n` | New issue |
 | `r` | Refresh |

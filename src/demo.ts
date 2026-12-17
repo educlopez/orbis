@@ -385,11 +385,23 @@ export const demoGh = {
     const branch = prBranch.get(number);
     if (!branch) {
       const pr = Object.values(state.launches).find((l) => l.pr?.number === number)?.pr;
-      return pr ? { checks: pr.checks ?? "none", review: pr.review ?? "", media: !!pr.media } : null;
+      return pr ? { checks: pr.checks ?? "none", review: pr.review ?? "", media: !!pr.media, mediaUrls: [] } : null;
     }
     const pass = since(branch) >= SCRIPT.checksPass;
-    return { checks: pass ? "pass" : "pending", review: pass ? "APPROVED" : "REVIEW_REQUIRED", media: true };
+    return { checks: pass ? "pass" : "pending", review: pass ? "APPROVED" : "REVIEW_REQUIRED", media: true, mediaUrls: [] };
   },
+  prDiff: (_number: number): string =>
+    `diff --git a/src/billing/Empty.tsx b/src/billing/Empty.tsx
+--- a/src/billing/Empty.tsx
++++ b/src/billing/Empty.tsx
+@@ -1,5 +1,8 @@
+ export function Empty() {
+-  return <p>No invoices</p>;
++  return (
++    <EmptyState title="No invoices yet" action="Create invoice" />
++  );
+ }
+`,
 };
 
 // ---------------------------------------------------------------- usage, jobs
@@ -399,6 +411,14 @@ export function demoUsage(l: Launch): Usage | null {
   if (seed && !born.has(l.branch)) return seed.usage;
   const t = Math.min(since(l.branch), SCRIPT.merges);
   return { tokens: Math.round(6_000 + t * 9_500), activeMs: Math.round(t * 60_000 * 0.9) };
+}
+
+export function demoReport(l: Launch): { text: string; at: string } | null {
+  if (l.phase === "working" && since(l.branch) < 1) return null;
+  return {
+    text: `Done with **${l.issueId}**.\n\n- Changed the empty state and its copy\n- Added a test for the \`Empty\` component\n\nThe PR is open; checks are running.`,
+    at: new Date().toISOString(),
+  };
 }
 
 export const demoJobs = (): Job[] => [

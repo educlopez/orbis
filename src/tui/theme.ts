@@ -65,6 +65,18 @@ export function editText(value: string, key: Key): string | null {
   return null;
 }
 
+/**
+ * Markdown cleaned for the terminal renderer: HTML tags go (Linear and GitHub
+ * embed them), images become "[image]", extra blank lines collapse.
+ */
+export function termMarkdown(md: string): string {
+  return md
+    .replace(/<[^>]+>/g, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "[image]")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Markdown to plain lines for the details pane. */
 export function plainText(md: string): string {
   return md
