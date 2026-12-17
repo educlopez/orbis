@@ -1,4 +1,8 @@
-import type { ReactNode } from "react";
+import { RGBA, SyntaxStyle, type CliRenderer, type ScrollBoxRenderable } from "@opentui/core";
+import { useRenderer } from "@opentui/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { fetchImage, type FilePatch } from "../gh.ts";
+import type { Report } from "../report.ts";
 import { AGENTS } from "../agents.ts";
 import { isGithub, PR_PRESETS, type Config } from "../config.ts";
 import type { Check } from "../doctor.ts";
@@ -11,10 +15,125 @@ import { keyOf, type Launch, type OrbisEvent } from "../state.ts";
 import { fmtDuration, fmtTokens, type Usage } from "../usage.ts";
 import type { IssueRow } from "./App.tsx";
 import type { Team } from "./data.ts";
-import { C, pad, plainText, priorityMark, shortDate, timeOf } from "./theme.ts";
+import { C, pad, plainText, priorityMark, shortDate, termMarkdown, timeOf } from "./theme.ts";
 
 /** A column cell: text cut to the width minus one, then a space before the next column. */
 const cell = (s: string, n: number) => (n <= 0 ? "" : pad(s, n - 1) + " ");
+
+/** One markdown theme per renderer, built on first use and kept for its lifetime. */
+const mdStyles = new WeakMap<CliRenderer, SyntaxStyle>();
+function mdStyle(renderer: CliRenderer): SyntaxStyle {
+  let s = mdStyles.get(renderer);
+  if (!s) {
+    const fg = (hex: string, extra: { bold?: boolean; italic?: boolean; underline?: boolean; dim?: boolean } = {}) => ({ fg: RGBA.fromHex(hex), ...extra });
+    s = SyntaxStyle.fromStyles(
+      {
+        default: fg(C.muted),
+        "markup.heading": fg(C.bright, { bold: true }),
+        "markup.strong": fg(C.text, { bold: true }),
+        "markup.italic": fg(C.muted, { italic: true }),
+        "markup.strikethrough": fg(C.dim, { dim: true }),
+        "markup.raw": fg(C.orange),
+        "markup.raw.block": fg(C.orange),
+        "markup.quote": fg(C.dim, { italic: true }),
+        "markup.list": fg(C.accent),
+        "markup.link.label": fg(C.blue, { underline: true }),
+        "markup.link.url": fg(C.dim),
+        keyword: fg(C.accent),
+        string: fg(C.green),
+        comment: fg(C.dim, { italic: true }),
+        number: fg(C.orange),
+        function: fg(C.blue),
+        type: fg(C.yellow),
+      },
+      renderer.nativeScene!,
+    );
+    mdStyles.set(renderer, s);
+  }
+  return s;
+}
+
+/** An issue or draft description, rendered as markdown. */
+function Md({ text }: { text: string }) {
+  const renderer = useRenderer();
+  return <markdown content={termMarkdown(text)} syntaxStyle={mdStyle(renderer)} conceal fg={C.muted} />;
+}
+
+/** Image bytes by URL, kept for the session: null once a fetch failed. */
+const images = new Map<string, Uint8Array | null>();
+
+/** First before/after image of a PR, drawn with the terminal's image protocol or blocks. */
+function PrImage({ url, height }: { url: string; height: number }) {
+  const [bytes, setBytes] = useState(images.get(url));
+  useEffect(() => {
+    if (images.has(url)) return setBytes(images.get(url));
+    let live = true;
+    void fetchImage(url).then((b) => {
+      images.set(url, b);
+      if (live) setBytes(b);
+    });
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  if (bytes === undefined) return <text fg={C.dim}>Loading the PR image…</text>;
+  if (bytes === null) return <text fg={C.dim}>The PR image could not be loaded.</text>;
+  return <image source={bytes} fit="fit" height={height} width="100%" />;
+}
+
+const ext = (path: string) => path.match(/\.(\w+)$/)?.[1]?.toLowerCase();
+const FILETYPE: Record<string, string> = {
+  ts: "typescript", tsx: "tsx", js: "javascript", jsx: "javascript", mjs: "javascript", json: "json", md: "markdown",
+  py: "python", go: "go", rs: "rust", css: "css", html: "html", sh: "bash", yml: "yaml", yaml: "yaml", toml: "toml", swift: "swift",
+};
+
+/** A PR's diff, one block per file, scrolled by the modal's offset. */
+function DiffModal({ title, files, scroll }: { title: string; files: FilePatch[] | null; scroll: number }) {
+  const renderer = useRenderer();
+  const box = useRef<ScrollBoxRenderable>(null);
+  useEffect(() => {
+    box.current?.scrollTo(scroll);
+  }, [scroll]);
+  return (
+    <>
+      <box flexDirection="column" flexShrink={0}>
+        <Title>{title}</Title>
+        <text fg={C.dim} wrapMode="none" truncate>
+          {files ? `${files.length} file${files.length === 1 ? "" : "s"} · j k scroll · space page · esc close` : "Loading the diff…"}
+        </text>
+        <box height={1} />
+      </box>
+      <scrollbox ref={box} flexGrow={1}>
+        {(files ?? []).map((f) => (
+          <box key={f.path} flexDirection="column" flexShrink={0} marginBottom={1}>
+            <text fg={C.accent} wrapMode="none" truncate>
+              <strong>{f.path}</strong>
+            </text>
+            <diff
+              diff={f.patch}
+              view="unified"
+              filetype={FILETYPE[ext(f.path) ?? ""]}
+              syntaxStyle={mdStyle(renderer)}
+              showLineNumbers
+              wrapMode="none"
+              fg={C.text}
+              addedBg="#0f2a1a"
+              removedBg="#2d1416"
+              addedSignColor={C.green}
+              removedSignColor={C.red}
+              lineNumberFg={C.dim}
+            />
+          </box>
+        ))}
+      </scrollbox>
+    </>
+  );
+}
+
+/** The orbis wordmark, for empty states. */
+export function Wordmark({ font = "tiny", color = C.line }: { font?: "tiny" | "block"; color?: string }) {
+  return <ascii-font text="orbis" font={font} color={color} />;
+}
 
 export type AgentStates = Record<string, string | null>;
 
@@ -177,21 +296,26 @@ export function DetailPane(props: {
   launch?: Launch;
   agent: string | null | undefined;
   usage?: Usage | null;
+  report?: Report | null;
   height: number;
   width: number;
 }) {
-  const { issue, launch } = props;
+  const { issue, launch, report } = props;
   if (!issue && !launch) {
     return (
-      <text fg={C.dim} wrapMode="word">
-        Nothing selected.
-      </text>
+      <box flexDirection="column">
+        <Wordmark />
+        <box height={1} />
+        <text fg={C.dim} wrapMode="word">
+          Nothing selected.
+        </text>
+      </box>
     );
   }
   const title = issue?.title ?? launch!.title;
   const prio = issue ? priorityMark(issue.priority) : null;
   const chip = statusChip(launch, props.agent);
-  const desc = issue ? plainText(issue.description) : "";
+  const desc = issue?.description?.trim() ?? "";
   return (
     <box flexDirection="column" height={props.height} overflow="hidden">
       <text fg={C.bright} wrapMode="word">
@@ -271,14 +395,30 @@ export function DetailPane(props: {
               {launch.note}
             </text>
           )}
+          {report && (
+            <>
+              <box height={1} />
+              <text fg={C.accent} wrapMode="none" truncate>
+                <strong>Last report</strong>
+                {report.at && <span fg={C.dim}>{`  ${timeOf(report.at)}`}</span>}
+              </text>
+              <box maxHeight={14} overflow="hidden">
+                <Md text={report.text} />
+              </box>
+            </>
+          )}
+          {launch.pr?.state === "OPEN" && launch.pr.mediaUrls?.[0] && (
+            <>
+              <box height={1} />
+              <PrImage url={launch.pr.mediaUrls[0]} height={10} />
+            </>
+          )}
         </>
       )}
       {desc && (
         <>
           <box height={1} />
-          <text fg={C.muted} wrapMode="word">
-            {desc}
-          </text>
+          <Md text={desc} />
         </>
       )}
     </box>
@@ -671,7 +811,7 @@ export function InboxDetail({ row, height }: { row?: InboxRow; height: number })
       {d.project && <Field label="Project"><span fg={C.text}>{d.project}</span></Field>}
       {d.created && <Field label="Created"><span fg={C.green}>{d.created}</span></Field>}
       <box height={1} />
-      <text fg={C.muted} wrapMode="word">{plainText(d.description)}</text>
+      {d.description?.trim() && <Md text={d.description} />}
       <box height={1} />
       <text fg={C.dim} wrapMode="word">{"enter create in Linear · d drop"}</text>
     </box>
@@ -756,6 +896,7 @@ export type Modal =
   | { kind: "edit-text"; account: string; field: "env" | "preamble" | "on_merge"; value: string }
   | { kind: "search"; value: string; index: number }
   | { kind: "preview"; issue: Issue }
+  | { kind: "diff"; title: string; files: FilePatch[] | null; scroll: number }
   | { kind: "doctor"; checks: Check[] | null }
   | { kind: "help" };
 
@@ -780,6 +921,7 @@ const HELP: Array<[string, string]> = [
   ["z", "pause the agent (Esc) · z again resumes it"],
   ["i", "show or hide details"],
   ["o / O", "open issue / pull request in the browser"],
+  ["v", "Sessions: view the pull request's diff"],
   ["c / C", "clean up a session (C skips the safety checks)"],
   ["n", "new issue"],
   ["Inbox", "a paste a source · enter open or create · m mark read · d drop · L launch"],
@@ -896,6 +1038,7 @@ export function ModalView({ modal, accounts, installed, search }: { modal: Modal
       top={3}
       left={4}
       right={4}
+      bottom={modal.kind === "diff" ? 2 : undefined}
       border
       borderStyle="rounded"
       borderColor={C.accent}
@@ -908,6 +1051,7 @@ export function ModalView({ modal, accounts, installed, search }: { modal: Modal
       zIndex={10}
     >
       {modal.kind === "search" && <SearchPalette modal={modal} search={search} />}
+      {modal.kind === "diff" && <DiffModal title={modal.title} files={modal.files} scroll={modal.scroll} />}
       {modal.kind === "preview" && (
         <>
           <Title>{`${modal.issue.id} ${modal.issue.title}`}</Title>
@@ -915,9 +1059,13 @@ export function ModalView({ modal, accounts, installed, search }: { modal: Modal
             {`${modal.issue.status} · ${modal.issue.project ?? modal.issue.team} · ${modal.issue.account}${modal.issue.assignee ? ` · assigned to ${modal.issue.assignee}` : " · unassigned"}${modal.issue.parentId ? ` · sub-issue of ${modal.issue.parentId}` : ""}`}
           </text>
           <box height={1} />
-          <text fg={C.muted} wrapMode="word">
-            {plainText(modal.issue.description).slice(0, 600) || "(no description)"}
-          </text>
+          {modal.issue.description?.trim() ? (
+            <box maxHeight={16} overflow="hidden">
+              <Md text={modal.issue.description} />
+            </box>
+          ) : (
+            <text fg={C.dim}>(no description)</text>
+          )}
           <box height={1} />
           <text fg={C.dim} wrapMode="word">
             Not in your lists: it is not assigned to you, or it is done. enter launch · b background · o open in the browser · esc close

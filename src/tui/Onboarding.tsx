@@ -7,6 +7,7 @@ import { integrationRequestUrl, OTHER_TOOLS } from "../integrations.ts";
 import { accountNameFor, connectNewAccount, openInBrowser, type WhoAmI } from "../linear/mcp.ts";
 import { C, editText, SPINNER, type Key } from "./theme.ts";
 import { findRepos } from "./data.ts";
+import { Wordmark } from "./views.tsx";
 
 type Step =
   | { k: "intro" }
@@ -268,6 +269,8 @@ export function Onboarding(props: {
 
         {step.k === "intro" && (
           <>
+            <Wordmark font="block" color={C.accent} />
+            <box height={1} />
             <text fg={C.bright}>
               <strong>Welcome to orbis</strong>
             </text>

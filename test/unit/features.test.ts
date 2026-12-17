@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -315,5 +315,54 @@ describe("integration requests", () => {
     expect(url.searchParams.get("title")).toBe("Integration request: Jira");
     expect(url.searchParams.get("body")).toContain("Tool: Jira");
     expect(OTHER_TOOLS).toContain("Other");
+  });
+});
+
+describe("agent reports, PR diffs and PR images", async () => {
+  const { claudeReport, codexReport } = await import("../../src/report.ts");
+  const { splitDiff, imageUrls } = await import("../../src/gh.ts");
+  const { findRepos } = await import("../../src/tui/data.ts");
+
+  test("Claude: last main-thread assistant text, skipping tool-only entries and subagents", () => {
+    const lines = [
+      JSON.stringify({ type: "assistant", timestamp: "t1", message: { content: [{ type: "text", text: "first" }] } }),
+      JSON.stringify({ type: "assistant", timestamp: "t2", message: { content: [{ type: "text", text: "**done**" }, { type: "text", text: "PR open" }] } }),
+      JSON.stringify({ type: "assistant", timestamp: "t3", message: { content: [{ type: "tool_use", name: "Bash" }] } }),
+      JSON.stringify({ type: "assistant", isSidechain: true, timestamp: "t4", message: { content: [{ type: "text", text: "subagent" }] } }),
+      JSON.stringify({ type: "user", message: { content: "ok" } }),
+    ];
+    expect(claudeReport(lines)).toEqual({ text: "**done**\n\nPR open", at: "t2" });
+    expect(claudeReport([])).toBeNull();
+  });
+
+  test("Codex: task_complete wins, assistant message is the fallback", () => {
+    const msg = JSON.stringify({ timestamp: "a", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "partial" }] } });
+    const done = JSON.stringify({ timestamp: "b", type: "event_msg", payload: { type: "task_complete", last_agent_message: "final" } });
+    expect(codexReport([msg, done])).toEqual({ text: "final", at: "b" });
+    expect(codexReport([msg])).toEqual({ text: "partial", at: "a" });
+  });
+
+  test("splitDiff gives one patch per file with its path", () => {
+    const d = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b.md b/b.md\nnew file mode 100644\n--- /dev/null\n+++ b/b.md\n@@ -0,0 +1 @@\n+hi\n";
+    const files = splitDiff(d);
+    expect(files.map((f) => f.path)).toEqual(["a.ts", "b.md"]);
+    expect(files[1]!.patch.startsWith("diff --git a/b.md")).toBe(true);
+  });
+
+  test("imageUrls finds markdown, <img> and bare attachments, skips videos", () => {
+    const body = [
+      "![before](https://x.io/a.png)",
+      '<img width="300" src="https://github.com/user-attachments/assets/abc-1">',
+      "https://github.com/user-attachments/assets/def-2",
+      "![clip](https://x.io/b.mp4)",
+      "![before](https://x.io/a.png)",
+    ].join("\n");
+    expect(imageUrls(body)).toEqual(["https://x.io/a.png", "https://github.com/user-attachments/assets/abc-1", "https://github.com/user-attachments/assets/def-2"]);
+  });
+
+  test("findRepos accepts a folder that is itself a repo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orbis-root-"));
+    mkdirSync(join(dir, ".git"));
+    expect(findRepos([dir])).toEqual([dir]);
   });
 });
