@@ -6,7 +6,8 @@ export type RunResult = { ok: boolean; code: number; stdout: string; stderr: str
 /** Run a command without a shell and capture its output. Never throws on a non-zero exit. */
 export async function run(
   cmd: string[],
-  opts: { cwd?: string; timeoutMs?: number } = {},
+  /** raw keeps stdout as printed: a diff's trailing blank context line is part of it. */
+  opts: { cwd?: string; timeoutMs?: number; raw?: boolean } = {},
 ): Promise<RunResult> {
   // Safety net: the demo never starts another program (git, gh, rex, open, osascript).
   if (DEMO) return { ok: false, code: 1, stdout: "", stderr: `demo mode: ${cmd[0]} not run` };
@@ -25,7 +26,7 @@ export async function run(
     proc.exited,
   ]);
   clearTimeout(timer);
-  return { ok: code === 0, code, stdout: stdout.trim(), stderr: stderr.trim() };
+  return { ok: code === 0, code, stdout: opts.raw ? stdout : stdout.trim(), stderr: stderr.trim() };
 }
 
 /** Like run, but throws with the command's stderr when it fails. */
