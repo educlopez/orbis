@@ -89,6 +89,7 @@ export async function startIntake(opts: {
     agentCmd: agentCommand(opts.acc.agent, intakePrompt(opts.source, opts.acc.workspace ?? opts.account, out)),
     focus: opts.focus,
     env: agentEnv(opts.acc),
+    replaceWindow: session.firstWindow,
   });
   meta.tab = { sessionId: tab.sessionId, windowId: tab.windowId };
   await Bun.write(join(dir, "batch.json"), JSON.stringify(meta, null, 2));
