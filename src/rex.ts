@@ -20,7 +20,7 @@ export async function ensureSession(
   label: string,
   cwd: string,
   knownId?: string,
-): Promise<{ id: string; created: boolean; firstBlock?: string }> {
+): Promise<{ id: string; created: boolean; firstWindow?: string }> {
   if (DEMO) return demoRex.ensureSession(label);
   const sessions = await listSessions();
   const byId = knownId ? sessions.find((s) => s.session_id === knownId) : undefined;
@@ -34,14 +34,15 @@ export async function ensureSession(
     session_id: string;
     initial_windows: { window_id: string; block_ids: string[] }[];
   };
-  return { id: out.session_id, created: true, firstBlock: out.initial_windows[0]?.block_ids[0] };
+  return { id: out.session_id, created: true, firstWindow: out.initial_windows[0]?.window_id };
 }
 
 export type IssueTab = { sessionId: string; windowId: string; agentBlock: string; shellBlock: string };
 
 /**
  * New tab in a session: the agent on the left (60%) and a shell on the right,
- * both in dir. The tab is labelled with the issue.
+ * both in dir. The tab is labelled with the issue. replaceWindow is closed once
+ * the tab exists: the empty shell tab Rex opens with a new session.
  */
 export async function openIssueTab(opts: {
   sessionId: string;
@@ -51,6 +52,7 @@ export async function openIssueTab(opts: {
   focus: boolean;
   /** Environment for the agent, e.g. CLAUDE_CONFIG_DIR. Paths only: Rex saves it with the tab. */
   env?: Record<string, string>;
+  replaceWindow?: string;
 }): Promise<IssueTab> {
   if (DEMO) return demoRex.openIssueTab(opts.sessionId, opts.cwd);
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
@@ -69,6 +71,7 @@ export async function openIssueTab(opts: {
     ]),
   ) as { block_id?: string; block_ids?: string[] };
   const shellBlock = split.block_id ?? split.block_ids?.[0] ?? "";
+  if (opts.replaceWindow) await run(["rex", "window", "close", "-s", opts.sessionId, opts.replaceWindow]);
   return { sessionId: opts.sessionId, windowId: win.window_id, agentBlock, shellBlock };
 }
 

@@ -43,8 +43,9 @@ export function buildPrompt(issue: Issue, acc: AccountConfig, opts: { goal?: boo
 const closesLine = (id: string) =>
   `In the pull request body, include the line "Fixes #${githubNumber(id)}" so GitHub closes the issue when the PR merges.`;
 
-export function sessionLabelFor(project: string | null, repo: string): string {
-  return (project ?? basename(repo)).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** One Rex session per repo, whatever the issue's source or project. */
+export function sessionLabelFor(repo: string): string {
+  return basename(repo).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
 /** The account's env with ~ expanded, ready for Rex. */
@@ -54,7 +55,6 @@ export function agentEnv(acc: AccountConfig): Record<string, string> {
 
 async function openTab(opts: {
   state: State;
-  project: string | null;
   repoMain: string;
   label: string;
   cwd: string;
@@ -62,7 +62,7 @@ async function openTab(opts: {
   env: Record<string, string>;
   focus: boolean;
 }) {
-  const sessionLabel = sessionLabelFor(opts.project, opts.repoMain);
+  const sessionLabel = sessionLabelFor(opts.repoMain);
   opts.state.sessions ??= {};
   const session = await rex.ensureSession(sessionLabel, opts.repoMain, opts.state.sessions[sessionLabel]);
   opts.state.sessions[sessionLabel] = session.id;
@@ -73,6 +73,7 @@ async function openTab(opts: {
     agentCmd: opts.cmd,
     focus: opts.focus,
     env: opts.env,
+    replaceWindow: session.firstWindow,
   });
   return { sessionLabel, tab };
 }
@@ -114,7 +115,6 @@ export async function launchIssue(opts: {
   const worktree = await ensureWorktree(main, issue.branch);
   const { sessionLabel, tab } = await openTab({
     state,
-    project: issue.project,
     repoMain: main,
     label: `${opts.local ? "" : `${issue.id} `}${issue.title}`,
     cwd: worktree,
@@ -264,7 +264,6 @@ export async function resumeLaunch(opts: {
   if (await rex.windowExists(l.sessionId, l.windowId)) await rex.closeWindow(l.sessionId, l.windowId);
   const { sessionLabel, tab } = await openTab({
     state: opts.state,
-    project: l.project,
     repoMain: l.repo,
     label: `${l.local ? "" : `${l.issueId} `}${l.title}`,
     cwd: l.worktree,
