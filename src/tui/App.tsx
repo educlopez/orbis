@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { CONFIG_PATH, isGithub, PR_PRESETS, repoFor, saveConfig, type Config } from "../config.ts";
 import { runDoctor } from "../doctor.ts";
 import { ghAuthOk } from "../github/issues.ts";
+import { cloneRepo, cloneTarget, newPicker, pickerKey, type Picker } from "../github/repos.ts";
 import { parentTitles, rankIssues, scoreIssue, haystack, STATUS_FILTERS, uniqueIssues, type StatusFilter } from "../search.ts";
 import { startupUpdate, updateMessage } from "../update.ts";
 import { startDevServer, waitForPort } from "../dev.ts";
@@ -18,12 +19,12 @@ import { canRemoveWorktree, mainWorktree, removeWorktree } from "../git.ts";
 import { notify } from "../notify.ts";
 import { deleteCredentials, hasCredentials } from "../linear/oauth.ts";
 import * as rex from "../rex.ts";
-import { run } from "../sh.ts";
+import { expandHome, run } from "../sh.ts";
 import { keyOf, loadState, logEvent, readEvents, saveState, type Launch, type OrbisEvent, type State } from "../state.ts";
 import { launchUsage, type Usage } from "../usage.ts";
 import { launchReport, type Report } from "../report.ts";
 import { prDiff, splitDiff } from "../gh.ts";
-import { createIssue, findRepos, listTeams, loadIssues, searchRemote } from "./data.ts";
+import { createIssue, fillPicker, findClone, findRepos, listTeams, loadIssues, searchRemote } from "./data.ts";
 import { Hint, Onboarding } from "./Onboarding.tsx";
 import { C, editText, fitHints, SPINNER, tabLabel, type Key } from "./theme.ts";
 import {
@@ -412,11 +413,28 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     async (issue: Issue, background: boolean, repoOverride?: string, goal = false) => {
       const acc = cfg.accounts[issue.account];
       if (!acc) return;
-      const repo = repoOverride ?? repoFor(acc, issue.project, issue.team);
+      // A GitHub issue's own owner/repo mapping wins over a repo-name one from older configs.
+      const own = issue.repo ? acc.repos[issue.repo] : undefined;
+      const mapped = own ? expandHome(own) : undefined;
+      let repo = repoOverride ?? mapped ?? repoFor(acc, issue.project, issue.team);
+      if (!repo && issue.provider === "github" && issue.repo) {
+        // A GitHub issue names its repo: find the clone by its origin remote, whatever its folder is called.
+        const clone = await findClone(acc.roots, issue.repo);
+        if (clone) {
+          repo = clone;
+          await rememberRepo(issue, clone);
+        } else {
+          const root = acc.roots[0];
+          if (root) {
+            const target = cloneTarget(expandHome(root), issue.repo);
+            setModal({ kind: "clone", issue, background, goal, target, repos: findRepos(acc.roots) });
+            return;
+          }
+        }
+      }
       if (!repo) {
         const repos = findRepos(acc.roots);
         if (!repos.length) return say(`No git repos under ${acc.roots.join(", ")}. Change the folders in 7 Settings (f).`, "error");
-        // A GitHub issue names its repo: start on the local clone with the same name.
         const same = repos.findIndex((r) => basename(r) === issue.project);
         setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal });
         return;
@@ -452,6 +470,14 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     await saveConfig(next);
     setCfg(next);
   };
+
+  /** Save the repo picked or found for an issue: GitHub by owner/repo, Linear by project (or team). */
+  async function rememberRepo(issue: Issue, repo: string) {
+    const acc = cfg.accounts[issue.account]!;
+    const key = issue.provider === "github" && issue.repo ? issue.repo : (issue.project ?? issue.team);
+    const repos = { ...acc.repos, [key]: repo.replace(process.env.HOME ?? "", "~") };
+    await updateCfg({ ...cfg, accounts: { ...cfg.accounts, [issue.account]: { ...acc, repos } } });
+  }
 
   const quit = () => {
     renderer.destroy();
@@ -686,6 +712,17 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         return true;
       case "f":
         if (currentAccount && acc) setModal({ kind: "edit-roots", account: currentAccount, value: acc.roots.join(", ") });
+        return true;
+      case "w":
+        if (currentAccount && acc) {
+          if (!isGithub(acc)) {
+            say("w picks GitHub repos: this workspace is Linear", "error");
+            return true;
+          }
+          const account = currentAccount;
+          setModal({ kind: "watch", account, picker: newPicker(acc.watch) });
+          fillPicker(acc.roots, (fn) => setModal((m) => (m?.kind === "watch" && m.account === account ? { ...m, picker: fn(m.picker) } : m)));
+        }
         return true;
       case "g":
         if (currentAccount && acc)
@@ -984,6 +1021,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
     const text = new TextDecoder().decode(event.bytes).replace(/[\r\n]+/g, " ");
     const key: Key = { name: "", sequence: text, ctrl: false, meta: false, shift: false };
     if (filtering) setFilter((f) => editText(f, key) ?? f);
+    else if (modal?.kind === "watch") setModal((m) => (m?.kind === "watch" ? { ...m, picker: pickerKey(m.picker, key) as Picker } : m));
     else if (modal?.kind === "search") setModal((m) => (m?.kind === "search" ? { ...m, value: editText(m.value, key) ?? m.value, index: 0 } : m));
     else if (modal) typeIntoModal(key);
   });
@@ -1036,15 +1074,46 @@ export function App({ initialCfg }: { initialCfg: Config }) {
         if (up) return setModal({ ...modal, index: Math.max(0, modal.index - 1) });
         if (key.name === "return") {
           const repo = modal.repos[modal.index]!;
-          const acc = cfg.accounts[modal.issue.account]!;
-          const repos = { ...acc.repos, [modal.issue.project ?? modal.issue.team]: repo.replace(process.env.HOME ?? "", "~") };
-          const next: Config = { ...cfg, accounts: { ...cfg.accounts, [modal.issue.account]: { ...acc, repos } } };
-          void updateCfg(next);
+          void rememberRepo(modal.issue, repo);
           const { issue, background, goal } = modal;
           setModal(null);
           void doLaunch(issue, background, repo, goal);
         }
         return;
+      case "clone": {
+        if (modal.cloning) return;
+        const { issue, background, goal, target, repos } = modal;
+        if (key.name === "n" && repos.length) {
+          const same = repos.findIndex((r) => basename(r) === issue.project);
+          return setModal({ kind: "repo", issue, background, repos, index: Math.max(0, same), goal });
+        }
+        if (key.name !== "y") return;
+        setModal({ ...modal, cloning: true });
+        void (async () => {
+          try {
+            await cloneRepo(issue.repo!, target);
+            await rememberRepo(issue, target);
+            setModal(null);
+            say(`Cloned ${issue.repo}`, "ok");
+            await doLaunch(issue, background, target, goal);
+          } catch (err) {
+            setModal(null);
+            say(`Clone ${issue.repo} failed: ${(err as Error).message}`, "error");
+          }
+        })();
+        return;
+      }
+      case "watch": {
+        const next = pickerKey(modal.picker, key);
+        if ("done" in next) {
+          setAccountField(modal.account, { watch: next.done });
+          setModal(null);
+          void refreshIssues({ ...cfg, accounts: { ...cfg.accounts, [modal.account]: { ...cfg.accounts[modal.account]!, watch: next.done } } });
+          return;
+        }
+        setModal((m) => (m?.kind === "watch" ? { ...m, picker: pickerKey(m.picker, key) as Picker } : m));
+        return;
+      }
       case "pick-agent": {
         const names = Object.keys(AGENTS);
         if (down) return setModal({ ...modal, index: Math.min(modal.index + 1, names.length - 1) });
@@ -1265,7 +1334,7 @@ export function App({ initialCfg }: { initialCfg: Config }) {
 
   const hints: Array<[string, string]> =
     view === "Settings"
-      ? [["a", "add workspace"], ["d", "doctor"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["p", "PR"], ["l", "login"], ["b", "before"], ["m", "merged"], ["N", "notifications"], ["e", "edit file"]]
+      ? [["a", "add workspace"], ["d", "doctor"], ["R", "reconnect"], ["x", "remove"], ["g", "agent"], ["f", "folders"], ["w", "repos"], ["p", "PR"], ["l", "login"], ["b", "before"], ["m", "merged"], ["N", "notifications"], ["e", "edit file"]]
       : view === "Inbox"
         ? [["ctrl+k", "search"], ["a", "paste a source"], ["enter", currentInbox?.kind === "draft" ? "create" : "open"], ["m", "mark read"], ["d", "drop draft"], ["L", "launch issue"], ["tab", "account"], ["?", "help"]]
       : view === "Jobs"

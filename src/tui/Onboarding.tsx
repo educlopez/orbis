@@ -3,17 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { AGENTS, installedAgents } from "../agents.ts";
 import { PR_PRESETS, saveConfig, suggestRoots, type AccountConfig, type Config } from "../config.ts";
 import { ghLogin } from "../github/issues.ts";
+import { cloneParents, newPicker, pickerKey, type Picker } from "../github/repos.ts";
 import { integrationRequestUrl, OTHER_TOOLS } from "../integrations.ts";
 import { accountNameFor, connectNewAccount, openInBrowser, type WhoAmI } from "../linear/mcp.ts";
 import { C, editText, SPINNER, type Key } from "./theme.ts";
-import { findRepos } from "./data.ts";
-import { Wordmark } from "./views.tsx";
+import { fillPicker, findRepos } from "./data.ts";
+import { RepoPicker, Wordmark } from "./views.tsx";
 
 type Step =
   | { k: "intro" }
   | { k: "provider"; index: number }
   | { k: "github"; error?: string }
-  | { k: "watch"; value: string }
+  | { k: "watch"; picker: Picker }
   | { k: "other"; index: number; opened?: string }
   | { k: "connecting"; url?: string; error?: string }
   | { k: "folders"; value: string }
@@ -125,12 +126,14 @@ export function Onboarding(props: {
     let name = "github";
     for (let n = 2; cfg.accounts[name]; n++) name = `github-${n}`;
     const me: WhoAmI = { user: { name: login, email: "" }, workspace: { name: "GitHub", url: `https://github.com/${login}` } };
+    const roots = suggestRoots();
     setDraft({
       name,
       me,
-      acc: { kind: "github", watch: [], agent: installed[0] ?? "claude", pr: PR_PRESETS[0].text, roots: suggestRoots(), repos: {}, user: login },
+      acc: { kind: "github", watch: [], agent: installed[0] ?? "claude", pr: PR_PRESETS[0].text, roots, repos: {}, user: login },
     });
-    setStep({ k: "watch", value: "" });
+    setStep({ k: "watch", picker: newPicker() });
+    fillPicker(roots, (fn) => setStep((s) => (s.k === "watch" ? { ...s, picker: fn(s.picker) } : s)));
   }
 
   async function finish() {
@@ -144,7 +147,8 @@ export function Onboarding(props: {
     const text = new TextDecoder().decode(event.bytes).replace(/[\r\n]+/g, " ");
     const key: Key = { name: "", sequence: text, ctrl: false, meta: false, shift: false };
     setStep((s) =>
-      s.k === "folders" || s.k === "watch" ? { ...s, value: editText(s.value, key) ?? s.value }
+      s.k === "folders" ? { ...s, value: editText(s.value, key) ?? s.value }
+      : s.k === "watch" ? { ...s, picker: pickerKey(s.picker, key) as Picker }
       : s.k === "pr" && s.editing ? { ...s, custom: editText(s.custom, key) ?? s.custom }
       : s,
     );
@@ -171,12 +175,20 @@ export function Onboarding(props: {
         if (step.error && key.name === "return") setStep({ k: "github" });
         return;
       case "watch": {
-        if (key.name === "return" && draft) {
-          setDraft({ ...draft, acc: { ...draft.acc, watch: splitRoots(step.value) } });
-          setStep({ k: "folders", value: draft.acc.roots.join(", ") });
+        const next = pickerKey(step.picker, key);
+        if ("done" in next) {
+          if (!draft) return;
+          // Propose the folders that hold clones of the picked repos (all listed ones for "every issue").
+          const { clones, repos } = step.picker;
+          const wanted = next.done.length ? next.done : (repos ?? []).map((r) => r.nameWithOwner);
+          const found = wanted.map((w) => clones?.get(w.toLowerCase())).filter((p): p is string => !!p);
+          const home = process.env.HOME ?? "";
+          const roots = found.length ? cloneParents(found).map((p) => (home && p.startsWith(home) ? "~" + p.slice(home.length) : p)) : draft.acc.roots;
+          setDraft({ ...draft, acc: { ...draft.acc, watch: next.done, roots } });
+          setStep({ k: "folders", value: roots.join(", ") });
           return;
         }
-        setStep((s) => (s.k === "watch" ? { ...s, value: editText(s.value, key) ?? s.value } : s));
+        setStep((s) => (s.k === "watch" ? { ...s, picker: pickerKey(s.picker, key) as Picker } : s));
         return;
       }
       case "other":
@@ -332,15 +344,12 @@ export function Onboarding(props: {
               <strong>Which repos should orbis watch?</strong>
             </text>
             <text fg={C.muted} wrapMode="word">
-              owner/repo or an owner, separated by commas, e.g. acme/web, acme. orbis lists the open issues assigned to
-              you there. Leave it empty for every issue assigned to you.
+              orbis lists the open issues assigned to you in the repos you pick. Each row says where its local clone is.
             </text>
             <box height={1} />
-            <box border borderStyle="single" borderColor={C.accent} paddingLeft={1} paddingRight={1}>
-              <text fg={C.bright} wrapMode="none" truncate>{`${step.value}▏`}</text>
-            </box>
+            <RepoPicker picker={step.picker} height={Math.max(5, props.height - 16)} width={w - 6} />
             <box height={1} />
-            <Hint keys={[["enter", "next"], ["ctrl+u", "clear"], ["esc", "back"]]} />
+            <Hint keys={[["type", "filter"], ["space", "toggle"], ["↑↓", "move"], ["enter", "next"], ["esc", "back"]]} />
           </>
         )}
 
@@ -425,8 +434,9 @@ export function Onboarding(props: {
               <strong>Where are the repos for this workspace?</strong>
             </text>
             <text fg={C.muted} wrapMode="word">
-              Folders orbis searches when an issue's project has no repo yet. It asks once per project and remembers.
-              Separate several with commas.
+              {draft?.acc.kind === "github"
+                ? "Folders orbis searches for a repo's clone, by its GitHub remote. A repo with no clone is cloned into the first one. Separate several with commas."
+                : "Folders orbis searches when an issue's project has no repo yet. It asks once per project and remembers. Separate several with commas."}
             </text>
             <box height={1} />
             <box border borderStyle="single" borderColor={C.accent} paddingLeft={1} paddingRight={1}>

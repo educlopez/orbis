@@ -79,9 +79,9 @@ Run `orbis` inside Rex. The first time, it walks you through:
 
 1. **Connect**: pick where your issues live.
    - **Linear**: your browser opens Linear's login, where you pick a workspace and approve orbis. No API key needed, and it works in workspaces where personal API keys are turned off.
-   - **GitHub Issues**: orbis uses the `gh` CLI and its login. Name the repos (`owner/repo`) or owners to watch, or leave it empty for every issue assigned to you.
+   - **GitHub Issues**: orbis uses the `gh` CLI and its login. Pick the repos to watch from the ones `gh` lists for you and your orgs (type to filter, `space` toggles, `enter` confirms), or keep "every issue assigned to me". Each row says where the repo's local clone is.
    - **I use something else** (Jira, Asana, Notion, Trello, ClickUp, Shortcut, Plane, GitLab, Height, other): opens a prefilled integration request on [orbis-releases](https://github.com/educlopez/orbis-releases/issues) for you to submit or vote on. orbis sends nothing by itself. Meanwhile, local tasks (`L`) run an agent on any repo with no tracker.
-2. **Repos**: the folders where your repos live. When an issue's project has no repo yet, orbis asks once which one it is and remembers.
+2. **Repos**: the folders where your repos live. For GitHub, orbis proposes the folders where it found clones of the repos you picked. When a Linear issue's project has no repo yet, orbis asks once which one it is and remembers.
 3. **Agent**: which CLI works on the issues.
 4. **Pull requests**: what the agent does when the work is ready: open a PR for you to review, open it and merge when the checks pass, only commit, or your own instruction.
 
@@ -97,6 +97,8 @@ Add more workspaces any time in **7 Settings** with `a`: Linear, GitHub Issues, 
 | Branch | Linear's branch name | `issue-123-short-title` |
 | On launch | moves the issue to In Progress | nothing changes on GitHub |
 | On merge | Linear's GitHub integration closes it, when set up | the agent writes `Fixes #123` in the PR body, so GitHub closes it |
+
+A GitHub issue finds its repo by the clone's `origin` remote (https or ssh), whatever its folder is called, up to four levels under the workspace's folders. With no clone, orbis offers to run `gh repo clone owner/repo` into the first folder, then launches. Either way it remembers the path under `repos`.
 
 Sessions, PRs, the wrap-up and cleanup work the same for both. GitHub issues show without sub-issues, and new issues (`n`) and Inbox drafts are created in Linear only.
 
@@ -133,7 +135,7 @@ In Inbox: `a` paste a source, `enter` open the update or create the draft in Lin
 
 In Jobs: `d` removes a worktree left behind, only when it has nothing uncommitted or unpushed (the `wt-rm` rules), or an empty folder.
 
-In Settings: `a` add workspace, `d` doctor, `R` log in again, `x` remove, `g` agent, `f` repo folders, `p` PR instruction, `l` agent login (env), `b` text added before every launch prompt, `m` instruction sent when a PR merges, `N` notifications on or off, `e` open the config file.
+In Settings: `a` add workspace, `d` doctor, `R` log in again, `x` remove, `g` agent, `f` repo folders, `w` GitHub repos to watch (the same picker as setup), `p` PR instruction, `l` agent login (env), `b` text added before every launch prompt, `m` instruction sent when a PR merges, `N` notifications on or off, `e` open the config file.
 
 ## Per-workspace settings
 

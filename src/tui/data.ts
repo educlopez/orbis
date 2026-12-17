@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isGithub, type Config } from "../config.ts";
 import { githubIssues, searchGithub } from "../github/issues.ts";
+import { clonesByRemote, listGhRepos, type Picker } from "../github/repos.ts";
 import { callTool, NotConnectedError } from "../linear/mcp.ts";
 import { linear, myIssues, searchIssues, type Issue } from "../linear/issues.ts";
 import { expandHome } from "../sh.ts";
@@ -54,8 +55,8 @@ export async function searchRemote(cfg: Config, query: string): Promise<Issue[]>
 
 const isRepo = (dir: string) => existsSync(join(dir, ".git"));
 
-/** Git repos up to two levels under the account's roots, skipping *.worktrees. */
-export function findRepos(roots: string[]): string[] {
+/** Git repos up to depth levels (two by default) under the account's roots, skipping *.worktrees. */
+export function findRepos(roots: string[], depth = 2): string[] {
   const found: string[] = [];
   const walk = (dir: string, depth: number) => {
     let entries: string[] = [];
@@ -79,9 +80,28 @@ export function findRepos(roots: string[]): string[] {
   for (const r of roots) {
     const root = expandHome(r);
     if (isRepo(root)) found.push(root);
-    else walk(root, 2);
+    else walk(root, depth);
   }
   return found.sort();
+}
+
+/**
+ * Fill a repo picker: the gh repo list, and the local clones under roots by
+ * their remote. Each part updates the picker when it lands.
+ */
+export function fillPicker(roots: string[], set: (fn: (p: Picker) => Picker) => void): void {
+  listGhRepos()
+    .then((repos) => set((p) => ({ ...p, repos })))
+    .catch((err) => set((p) => ({ ...p, repos: [], error: (err as Error).message })));
+  setTimeout(() => void clonesByRemote(findRepos(roots, CLONE_DEPTH)).then((clones) => set((p) => ({ ...p, clones }))), 0);
+}
+
+/** Clones are looked for 4 levels down, deeper than the repo list (2): a remote match cannot pick the wrong repo. */
+const CLONE_DEPTH = 4;
+
+/** Local clone of owner/repo under roots, matched by its origin remote. */
+export async function findClone(roots: string[], nameWithOwner: string): Promise<string | undefined> {
+  return (await clonesByRemote(findRepos(roots, CLONE_DEPTH))).get(nameWithOwner.toLowerCase());
 }
 
 export type Team = { id: string; key: string; name: string };
