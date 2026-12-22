@@ -10,7 +10,7 @@ export type Update = {
   /** Who did what, e.g. "Jorge Ramos commented: …". */
   subtitle: string;
   url: string;
-  /** Issue identifier from the URL, e.g. SAI-9275, when the update is about an issue. */
+  /** Issue identifier from the URL, e.g. ENG-9275, when the update is about an issue. */
   issueId: string | null;
   createdAt: string;
   read: boolean;

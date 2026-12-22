@@ -61,7 +61,7 @@ brew install --cask educlopez/tap/orbis
 
 The binary is not signed. After each install or upgrade, macOS asks once whether orbis may read its Linear logins from the Keychain: choose "Always Allow".
 
-From source (the source repo is private), with [Bun](https://bun.sh):
+From source, with [Bun](https://bun.sh):
 
 ```sh
 git clone https://github.com/educlopez/orbis && cd orbis
@@ -71,7 +71,7 @@ bun link          # puts the orbis command on your PATH
 
 ## Releasing
 
-Bump `version` in `package.json`, merge, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). The `release` workflow builds one binary per macOS architecture, publishes them as a release of the public `educlopez/orbis-releases` repo and updates the cask in `educlopez/homebrew-tap`. The source repo stays private, so the cask only ever downloads from `orbis-releases`. The `HOMEBREW_TAP_TOKEN` secret needs Contents read and write on both `orbis-releases` and `homebrew-tap`.
+Bump `version` in `package.json`, merge, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). The `release` workflow builds one binary per macOS architecture, publishes them as a release of the public `educlopez/orbis-releases` repo and updates the cask in `educlopez/homebrew-tap`. The `HOMEBREW_TAP_TOKEN` secret needs Contents read and write on both `orbis-releases` and `homebrew-tap`.
 
 ## First run
 
@@ -218,3 +218,7 @@ bun run test:e2e      # against real git and Rex with a fake agent and a fake gh
 ```
 
 `ORBIS_TEST_LOGIN=1` runs the setup wizard with a fake Linear or GitHub login, `ORBIS_NO_NOTIFY=1` turns notifications off, and `ORBIS_NO_UPDATE=1` skips the update check.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
