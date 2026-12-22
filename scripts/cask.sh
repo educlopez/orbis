@@ -21,7 +21,7 @@ cask "orbis" do
 
   name "orbis"
   desc "Command center for coding agents, driven by Linear issues, on Rex"
-  homepage "https://github.com/educlopez/orbis-releases"
+  homepage "https://github.com/educlopez/orbis"
 
   livecheck do
     skip "Updated by the release workflow"

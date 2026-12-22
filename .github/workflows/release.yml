@@ -32,9 +32,11 @@ jobs:
       - name: Build
         run: |
           mkdir -p dist
+          bun scripts/notices.ts > THIRD_PARTY_NOTICES
           for arch in arm64 x64; do
             bun build src/cli.ts --compile --minify --target=bun-darwin-$arch --outfile build/$arch/orbis
-            tar -C build/$arch -czf dist/orbis_${VERSION}_darwin_$arch.tar.gz orbis
+            cp LICENSE THIRD_PARTY_NOTICES build/$arch/
+            tar -C build/$arch -czf dist/orbis_${VERSION}_darwin_$arch.tar.gz orbis LICENSE THIRD_PARTY_NOTICES
           done
           [ "$(build/arm64/orbis --version)" = "$VERSION" ]
           (cd dist && shasum -a 256 *.tar.gz > checksums.txt && cat checksums.txt)
