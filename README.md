@@ -1,8 +1,12 @@
 # orbis
 
+A terminal command center for coding agents in [Rex](https://www.superlogical.com/rex), driven by your Linear issues or GitHub Issues.
+
+![orbis launching an issue, following the agent and its pull request, and cleaning up after the merge](docs/demo.gif)
+
 > **Alpha.** orbis is used daily by its author on macOS, and the parts listed under [Status](#status) have not been tried with real accounts yet. Config and state formats may still change between versions.
 
-A command center for coding agents, driven by your Linear issues or GitHub Issues. Pick an issue and orbis:
+Pick an issue and orbis:
 
 1. creates a git worktree and branch for it,
 2. opens a Rex tab named after the issue, inside a session named after the project, with your agent on the left and a shell on the right,
@@ -21,33 +25,11 @@ Around that loop:
 - **Updates** like Claude Code: on start orbis checks for a new release and, when installed with Homebrew, upgrades itself in the background.
 - **Doctor** (`orbis doctor`, or `d` in Settings): checks logins, Rex, git, gh, agents, repo paths, leftover worktrees, notifications, the version and macOS, each with a one-line fix.
 
-## Status
-
-**Tested with real accounts:** connecting two Linear workspaces by OAuth, the issue list, launching Claude Code on a real issue, PR detection, the Inbox's Linear notifications, the Jobs view, and the interface at 80 and 160 columns.
-
-**Covered only by the end-to-end suites** (real git and Rex, a fake agent and a fake `gh`): wrap-up on merge, handoff, lost-tab resume, local tasks, dev server, removing worktrees left behind.
-
-**Not tried yet:**
-
-- Pausing (`z`) a real Claude Code or Codex session, and resuming it
-- The "needs you" notification when a real agent waits for input
-- Adding a workspace or logging in again (`R`) from the interface
-- An Inbox intake run on a real Slack thread, Granola meeting or video
-- Handing work between two real agents (`H`)
-- A second Claude Code login through `CLAUDE_CONFIG_DIR`
-- `on_merge` on a real merged PR
-
-## Roadmap
-
-- Signed and notarized binary, so the Keychain stops asking after each upgrade
-- Linux and Windows: Linear logins through the system's secret store, notifications and links without `osascript` and `open`, and dev-server ports without `lsof`
-- Agent status: confirm which agents besides Claude Code report working and waiting to Rex, and add token stats for Cursor Agent and opencode
-
 ## Requirements
 
 - macOS (orbis keeps Linear logins in the Keychain and opens links with `open`)
 - [Bun](https://bun.sh), only to run from source
-- Rex (by Superlogical), with its server running
+- [Rex](https://www.superlogical.com/rex) (by Superlogical), with its server running
 - `git` and the GitHub CLI `gh`, logged in
 - At least one agent CLI on your PATH: Claude Code (`claude`), Codex (`codex`), Grok (`grok`), Cursor Agent (`cursor-agent`) or opencode (`opencode`)
 
@@ -69,10 +51,6 @@ bun install
 bun link          # puts the orbis command on your PATH
 ```
 
-## Releasing
-
-Bump `version` in `package.json`, merge, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). The `release` workflow builds one binary per macOS architecture, publishes them as a release of the public `educlopez/orbis-releases` repo and updates the cask in `educlopez/homebrew-tap`. The `HOMEBREW_TAP_TOKEN` secret needs Contents read and write on both `orbis-releases` and `homebrew-tap`.
-
 ## First run
 
 Run `orbis` inside Rex. The first time, it walks you through:
@@ -80,7 +58,7 @@ Run `orbis` inside Rex. The first time, it walks you through:
 1. **Connect**: pick where your issues live.
    - **Linear**: your browser opens Linear's login, where you pick a workspace and approve orbis. No API key needed, and it works in workspaces where personal API keys are turned off.
    - **GitHub Issues**: orbis uses the `gh` CLI and its login. Pick the repos to watch from the ones `gh` lists for you and your orgs (type to filter, `space` toggles, `enter` confirms), or keep "every issue assigned to me". Each row says where the repo's local clone is.
-   - **I use something else** (Jira, Asana, Notion, Trello, ClickUp, Shortcut, Plane, GitLab, Height, other): opens a prefilled integration request on [orbis-releases](https://github.com/educlopez/orbis-releases/issues) for you to submit or vote on. orbis sends nothing by itself. Meanwhile, local tasks (`L`) run an agent on any repo with no tracker.
+   - **I use something else** (Jira, Asana, Notion, Trello, ClickUp, Shortcut, Plane, GitLab, Height, other): opens a prefilled integration request in [this repo's issues](https://github.com/educlopez/orbis/issues) for you to submit or vote on. orbis sends nothing by itself. Meanwhile, local tasks (`L`) run an agent on any repo with no tracker.
 2. **Repos**: the folders where your repos live. For GitHub, orbis proposes the folders where it found clones of the repos you picked. When a Linear issue's project has no repo yet, orbis asks once which one it is and remembers.
 3. **Agent**: which CLI works on the issues.
 4. **Pull requests**: what the agent does when the work is ready: open a PR for you to review, open it and merge when the checks pass, only commit, or your own instruction.
@@ -143,7 +121,7 @@ In Settings: `a` add workspace, `d` doctor, `R` log in again, `x` remove, `g` ag
 ```toml
 [accounts.personal]
 agent = "claude"
-pr = "Open the pull request with the haz-pr skill."
+pr = "Open a pull request, wait for the checks, and fix any that fail."
 roots = ["~/Developer/Personal"]
 # Paths only: Rex saves the env with the tab. Log in once with this dir: CLAUDE_CONFIG_DIR=~/.claude-personal claude
 env = { CLAUDE_CONFIG_DIR = "~/.claude-personal" }
@@ -218,6 +196,30 @@ bun run test:e2e      # against real git and Rex with a fake agent and a fake gh
 ```
 
 `ORBIS_TEST_LOGIN=1` runs the setup wizard with a fake Linear or GitHub login, `ORBIS_NO_NOTIFY=1` turns notifications off, and `ORBIS_NO_UPDATE=1` skips the update check.
+
+## Status
+
+**Tested with real accounts:** connecting two Linear workspaces by OAuth, the issue list, launching Claude Code on a real issue, PR detection, the Inbox's Linear notifications, the Jobs view, and the interface at 80 and 160 columns.
+
+**Covered only by the end-to-end suites** (real git and Rex, a fake agent and a fake `gh`): wrap-up on merge, handoff, lost-tab resume, local tasks, dev server, removing worktrees left behind.
+
+**Not tried yet:**
+
+- Pausing (`z`) a real Claude Code or Codex session, and resuming it
+- The "needs you" notification when a real agent waits for input
+- Adding a workspace or logging in again (`R`) from the interface
+- An Inbox intake run on a real Slack thread, Granola meeting or video
+- Handing work between two real agents (`H`)
+- A second Claude Code login through `CLAUDE_CONFIG_DIR`
+- `on_merge` on a real merged PR
+
+## Roadmap
+
+- Signed and notarized binary, so the Keychain stops asking after each upgrade
+- Linux and Windows: Linear logins through the system's secret store, notifications and links without `osascript` and `open`, and dev-server ports without `lsof`
+- Agent status: confirm which agents besides Claude Code report working and waiting to Rex, and add token stats for Cursor Agent and opencode
+
+Bugs and ideas: [open an issue](https://github.com/educlopez/orbis/issues).
 
 ## License
 

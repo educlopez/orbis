@@ -309,9 +309,9 @@ describe("GitHub issues", () => {
 });
 
 describe("integration requests", () => {
-  test("prefilled new-issue URL on the releases repo", () => {
+  test("prefilled new-issue URL on the source repo", () => {
     const url = new URL(integrationRequestUrl("Jira"));
-    expect(url.origin + url.pathname).toBe("https://github.com/educlopez/orbis-releases/issues/new");
+    expect(url.origin + url.pathname).toBe("https://github.com/educlopez/orbis/issues/new");
     expect(url.searchParams.get("title")).toBe("Integration request: Jira");
     expect(url.searchParams.get("body")).toContain("Tool: Jira");
     expect(OTHER_TOOLS).toContain("Other");

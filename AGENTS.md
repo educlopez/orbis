@@ -20,5 +20,5 @@ Close the tab when done. The background tab is narrow, so long modal lines are c
 2. Open the PR and merge it.
 3. Before tagging, check `gh pr list` for open PRs that should ship in this release. A PR merged after the tag misses it.
 4. On main: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-5. `.github/workflows/release.yml` publishes to `educlopez/orbis-releases` and updates the cask in `educlopez/homebrew-tap`. A run that sits queued with no macOS runner is cancelled after about 15 minutes; rerun it with `gh run rerun ID`.
+5. `.github/workflows/release.yml` publishes to `educlopez/orbis-releases` and updates the cask in `educlopez/homebrew-tap`. A run that sits queued with no macOS runner is cancelled after about 15 minutes; rerun it with `gh run rerun ID`. The `HOMEBREW_TAP_TOKEN` secret needs Contents read and write on both `orbis-releases` and `homebrew-tap`.
 6. Check the release is not a prerelease and the cask version matches.
