@@ -224,3 +224,5 @@ Bugs and ideas: [open an issue](https://github.com/educlopez/orbis/issues).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The release binary bundles its dependencies. Their licenses ship in `THIRD_PARTY_NOTICES` inside each release archive; `bun scripts/notices.ts` writes the same file from `node_modules`. OpenTUI's native library links FFmpeg under LGPL-2.1: its source and build steps are in `node_modules/@opentui/core-*/FFMPEG-SOURCE.md`, and orbis can be rebuilt from this repo with a modified OpenTUI.
