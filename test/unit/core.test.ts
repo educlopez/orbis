@@ -61,7 +61,7 @@ describe("accounts", () => {
   test("account name comes from the workspace URL", () => {
     const me = (url: string) => ({ user: { name: "U", email: "" }, workspace: { name: "W", url } });
     expect(accountNameFor(me("https://linear.app/edu-design"))).toBe("edu-design");
-    expect(accountNameFor(me("https://linear.app/Sapira_AI/"))).toBe("sapira-ai");
+    expect(accountNameFor(me("https://linear.app/Acme_Corp/"))).toBe("acme-corp");
   });
 });
 

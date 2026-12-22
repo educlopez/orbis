@@ -65,7 +65,7 @@ describe("prompts", () => {
     expect(buildPrompt(issue, acc)).not.toContain("Goal mode");
   });
   test("intake prompt forbids writing to Linear and names the output file", () => {
-    const p = intakePrompt("https://slack.com/archives/C1/p1", "Sapira", "/tmp/out.json");
+    const p = intakePrompt("https://slack.com/archives/C1/p1", "Acme", "/tmp/out.json");
     expect(p).toContain("Do not create, edit or comment on anything in Linear");
     expect(p).toContain("/tmp/out.json");
   });
@@ -73,8 +73,8 @@ describe("prompts", () => {
     expect(agentEnv({ ...acc, env: { CLAUDE_CONFIG_DIR: "~/.claude-personal" } })).toEqual({ CLAUDE_CONFIG_DIR: `${scratch}/.claude-personal` });
   });
   test("issue id from a Linear URL", () => {
-    expect(issueIdFromUrl("https://linear.app/sapira-ai/issue/SAI-9275/email-mostrar#comment-1")).toBe("SAI-9275");
-    expect(issueIdFromUrl("https://linear.app/sapira-ai/project/dguard")).toBeNull();
+    expect(issueIdFromUrl("https://linear.app/acme-corp/issue/ENG-9275/show-email#comment-1")).toBe("ENG-9275");
+    expect(issueIdFromUrl("https://linear.app/acme-corp/project/website")).toBeNull();
   });
 });
 
@@ -119,18 +119,18 @@ describe("inbox drafts", () => {
   test("a batch is pending until drafts.json exists, then drafts can be created or dropped", async () => {
     const dir = join(INBOX_DIR, "b1");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "batch.json"), JSON.stringify({ account: "sapira", source: "notes", startedAt: "2026-12-12T10:00:00Z" }));
+    writeFileSync(join(dir, "batch.json"), JSON.stringify({ account: "acme", source: "notes", startedAt: "2026-12-12T10:00:00Z" }));
     let [b] = await listBatches();
     expect(b!.pending).toBe(true);
     writeFileSync(join(dir, "drafts.json"), JSON.stringify({ summary: "Call", drafts: [{ title: "A", description: "a" }, { title: "B", description: "b" }] }));
     [b] = await listBatches();
     expect(b!.pending).toBe(false);
     expect(openDrafts(b!)).toBe(2);
-    await markDraft(b!, 0, { created: "SAI-1" });
+    await markDraft(b!, 0, { created: "ENG-1" });
     await markDraft(b!, 1, { dropped: true });
     [b] = await listBatches();
     expect(openDrafts(b!)).toBe(0);
-    expect(b!.drafts[0]!.created).toBe("SAI-1");
+    expect(b!.drafts[0]!.created).toBe("ENG-1");
   });
 });
 

@@ -39,8 +39,7 @@ jobs:
           [ "$(build/arm64/orbis --version)" = "$VERSION" ]
           (cd dist && shasum -a 256 *.tar.gz > checksums.txt && cat checksums.txt)
 
-      # The source stays private: binaries go to the public orbis-releases repo,
-      # which is where the cask downloads them from.
+      # Binaries go to the orbis-releases repo, which is where the cask downloads them from.
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

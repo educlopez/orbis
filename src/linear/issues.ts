@@ -15,7 +15,7 @@ export type Issue = {
   project: string | null;
   team: string;
   labels: string[];
-  /** Parent issue identifier, e.g. SAI-7993, when this is a sub-issue. */
+  /** Parent issue identifier, e.g. ENG-7993, when this is a sub-issue. */
   parentId: string | null;
   assignee: string | null;
   updatedAt: string;
