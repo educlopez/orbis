@@ -2,9 +2,10 @@
 export const OTHER_TOOLS = ["Jira", "Asana", "Notion", "Trello", "ClickUp", "Shortcut", "Plane", "GitLab", "Height", "Other"] as const;
 
 export const RELEASES_REPO = "educlopez/orbis-releases";
+export const SOURCE_REPO = "educlopez/orbis";
 
 /**
- * New-issue page on the public releases repo, prefilled with a request for one
+ * New-issue page on the source repo, prefilled with a request for one
  * tool. orbis only opens it in the browser; the user decides whether to submit.
  */
 export function integrationRequestUrl(tool: string): string {
@@ -18,5 +19,5 @@ export function integrationRequestUrl(tool: string): string {
     "",
     "Others who want this: add a thumbs-up reaction to this issue instead of a new one.",
   ].join("\n");
-  return `https://github.com/${RELEASES_REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+  return `https://github.com/${SOURCE_REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 }

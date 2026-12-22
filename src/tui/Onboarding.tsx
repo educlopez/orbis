@@ -504,7 +504,7 @@ export function Onboarding(props: {
                   <text fg={C.bright} wrapMode="word">{`${step.custom}▏`}</text>
                 </box>
                 <text fg={C.dim} wrapMode="none" truncate>
-                  For example: Open the pull request with the haz-pr skill.
+                  For example: Open a pull request, wait for the checks, and fix any that fail.
                 </text>
               </>
             )}
